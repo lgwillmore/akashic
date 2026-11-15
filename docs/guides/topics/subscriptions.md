@@ -69,7 +69,7 @@ When several instances of your application run the same automatic subscriber, on
 connecting, the runner acquires a lease for the subscriber ID, renews it while it works, and stops delivery if
 renewal fails. Other instances wait and take over when the lease is released or expires.
 
-The PostgreSQL backend provides leases in a table (`SubscriptionOwnershipExposed`). The in-memory backend uses
+The PostgreSQL backend provides leases in a table (`SubscriptionOwnershipPostgres`). The in-memory backend uses
 `SingleInstanceSubscriptionOwnership`, which grants every request and is only correct with one instance. Manual
 subscribers take no lease, because the framework does not know their identity.
 

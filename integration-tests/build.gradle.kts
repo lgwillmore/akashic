@@ -6,7 +6,7 @@ plugins {
 description = "Scenarios run against every backend; not published"
 
 dependencies {
-  testImplementation(testFixtures(project(":akashic-backend-exposed")))
+  testImplementation(testFixtures(project(":akashic-backend-postgres")))
   testImplementation(testFixtures(project(":akashic-backend-kurrent")))
   testImplementation(libs.exposedCore)
 }

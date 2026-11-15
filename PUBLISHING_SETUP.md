@@ -1,6 +1,6 @@
 # Publishing
 
-The library modules (`akashic-core`, `akashic-backend-exposed`, `akashic-backend-kurrent`) apply the
+The library modules (`akashic-core`, `akashic-backend-postgres`, `akashic-backend-kurrent`) apply the
 `buildsrc.convention.publish` convention, which publishes them to Maven Central with the
 [vanniktech Maven Publish plugin](https://vanniktech.github.io/gradle-maven-publish-plugin/): jar, sources, a
 javadoc jar holding the Dokka API reference, Gradle module metadata and POM, all signed. Test fixtures,

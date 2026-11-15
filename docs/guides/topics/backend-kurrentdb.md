@@ -12,7 +12,7 @@ dependencies {
 ## What it covers
 
 KurrentDB holds the events and serves the subscriptions. Snapshots, checkpoints and subscription leases need another
-store, and the usual choice is PostgreSQL through `akashic-backend-exposed`. `BackendProviderKurrent` takes those as
+store, and the usual choice is PostgreSQL through `akashic-backend-postgres`. `BackendProviderKurrent` takes those as
 providers:
 
 ```kotlin
@@ -39,9 +39,9 @@ val backend =
     BackendProviderComposed(
         eventStore = EventStoreProviderKurrent(client),
         subscriptions = EventSubscriptionProviderKurrent(client),
-        snapshots = SnapshotStoreProviderExposed(database),
-        checkpoints = CheckpointStoreProviderExposed(database, CheckpointKurrentSerializer()),
-        subscriptionOwnership = SubscriptionOwnershipExposed(database),
+        snapshots = SnapshotStoreProviderPostgres(database),
+        checkpoints = CheckpointStoreProviderPostgres(database, CheckpointKurrentSerializer()),
+        subscriptionOwnership = SubscriptionOwnershipPostgres(database),
     )
 ```
 

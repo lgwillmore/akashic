@@ -7,10 +7,10 @@ import assertk.assertions.isFalse
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isLessThan
 import assertk.assertions.isTrue
-import codes.laurence.akashic.backend.exposed.AggregateEventStoreExposed
-import codes.laurence.akashic.backend.exposed.AggregateEventSubscriptionSourceExposed
-import codes.laurence.akashic.backend.exposed.ExposedSubscriptionConfig
-import codes.laurence.akashic.backend.exposed.databasePostgres
+import codes.laurence.akashic.backend.postgres.AggregateEventStorePostgres
+import codes.laurence.akashic.backend.postgres.AggregateEventSubscriptionSourcePostgres
+import codes.laurence.akashic.backend.postgres.PostgresSubscriptionConfig
+import codes.laurence.akashic.backend.postgres.databasePostgres
 import codes.laurence.akashic.core.aggregate.CommandId
 import codes.laurence.akashic.core.aggregate.CorrelationId
 import codes.laurence.akashic.core.aggregate.EventReference
@@ -54,12 +54,12 @@ class AggregateEventSubscriptionSourceTest {
     return listOf(
         Harness(
             "Postgres",
-            AggregateEventStoreExposed(postgresTypes, database, CounterEventSerializer),
-            AggregateEventSubscriptionSourceExposed(
+            AggregateEventStorePostgres(postgresTypes, database, CounterEventSerializer),
+            AggregateEventSubscriptionSourcePostgres(
                 postgresTypes,
                 database,
                 CounterEventSerializer,
-                ExposedSubscriptionConfig(
+                PostgresSubscriptionConfig(
                     pollInterval = pollInterval, options = subscriptionOptions))),
         Harness(
             "InMemory",

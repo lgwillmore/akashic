@@ -3,10 +3,10 @@ package codes.laurence.akashic.integration
 import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
-import codes.laurence.akashic.backend.exposed.EventStoreProviderExposed
-import codes.laurence.akashic.backend.exposed.databasePostgres
 import codes.laurence.akashic.backend.kurrent.EventStoreProviderKurrent
 import codes.laurence.akashic.backend.kurrent.testKurrentClient
+import codes.laurence.akashic.backend.postgres.EventStoreProviderPostgres
+import codes.laurence.akashic.backend.postgres.databasePostgres
 import codes.laurence.akashic.core.aggregate.AggregateCachePolicy
 import codes.laurence.akashic.core.aggregate.AggregateChangeResult
 import codes.laurence.akashic.core.aggregate.AggregateLookupResult
@@ -37,7 +37,7 @@ class AggregateServiceCachingSharedStoreTest {
   private val backends: List<Pair<String, () -> AggregateServiceProvider>> =
       listOf(
           "InMemory" to { InMemoryProvider() },
-          "Postgres" to { eventsOnly(EventStoreProviderExposed(databasePostgres())) },
+          "Postgres" to { eventsOnly(EventStoreProviderPostgres(databasePostgres())) },
           "Kurrent" to { eventsOnly(EventStoreProviderKurrent(testKurrentClient())) },
       )
 

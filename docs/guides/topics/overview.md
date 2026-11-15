@@ -21,7 +21,7 @@ message routing stay in your application, built on those contracts.
 | Artifact | Contents |
 |----------|----------|
 | `codes.laurence.akashic:akashic-core` | Contracts, aggregate services, subscriptions, snapshots, and the in-memory backend |
-| `codes.laurence.akashic:akashic-backend-exposed` | PostgreSQL backend on Exposed, with Liquibase migrations |
+| `codes.laurence.akashic:akashic-backend-postgres` | PostgreSQL backend over R2DBC, with Liquibase migrations |
 | `codes.laurence.akashic:akashic-crypto` | Cryptographic shredding of personal data: sealed fields and subject key SPIs |
 | `codes.laurence.akashic:akashic-backend-kurrent` | KurrentDB backend |
 
@@ -32,7 +32,7 @@ repositories {
 
 dependencies {
     implementation("codes.laurence.akashic:akashic-core:%akashic_version%")
-    implementation("codes.laurence.akashic:akashic-backend-exposed:%akashic_version%")
+    implementation("codes.laurence.akashic:akashic-backend-postgres:%akashic_version%")
 }
 ```
 

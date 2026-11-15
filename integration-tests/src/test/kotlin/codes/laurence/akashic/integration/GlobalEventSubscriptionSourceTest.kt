@@ -2,9 +2,9 @@ package codes.laurence.akashic.integration
 
 import assertk.assertThat
 import assertk.assertions.*
-import codes.laurence.akashic.backend.exposed.GlobalEventSubscriptionSourceExposed
-import codes.laurence.akashic.backend.exposed.counterEventStoreExposed
-import codes.laurence.akashic.backend.exposed.databasePostgres
+import codes.laurence.akashic.backend.postgres.GlobalEventSubscriptionSourcePostgres
+import codes.laurence.akashic.backend.postgres.counterEventStorePostgres
+import codes.laurence.akashic.backend.postgres.databasePostgres
 import codes.laurence.akashic.core.aggregate.CommandId
 import codes.laurence.akashic.core.aggregate.CorrelationId
 import codes.laurence.akashic.core.aggregate.EventReference
@@ -43,10 +43,11 @@ class GlobalEventSubscriptionSourceTest {
         GlobalEventSubscriptionSourceTestHarness(
             name = "Postgres",
             globalStore =
-                GlobalEventSubscriptionSourceExposed(
+                GlobalEventSubscriptionSourcePostgres(
                     db, CounterEventSerializer, counterGlobalTypes),
             writeStores =
-                listOf(counterEventStoreExposed(db, "AggA"), counterEventStoreExposed(db, "AggB"))),
+                listOf(
+                    counterEventStorePostgres(db, "AggA"), counterEventStorePostgres(db, "AggB"))),
         GlobalEventSubscriptionSourceTestHarness(
             name = "InMemory",
             globalStore =

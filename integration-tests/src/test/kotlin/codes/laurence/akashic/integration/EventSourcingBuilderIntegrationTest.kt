@@ -4,9 +4,9 @@ import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotNull
-import codes.laurence.akashic.backend.exposed.BackendProviderExposed
-import codes.laurence.akashic.backend.exposed.PostgresTestCase
-import codes.laurence.akashic.backend.exposed.SubscriptionOwnershipExposed
+import codes.laurence.akashic.backend.postgres.BackendProviderPostgres
+import codes.laurence.akashic.backend.postgres.PostgresTestCase
+import codes.laurence.akashic.backend.postgres.SubscriptionOwnershipPostgres
 import codes.laurence.akashic.core.aggregate.AggregateCachePolicy
 import codes.laurence.akashic.core.aggregate.AggregateChangeResult
 import codes.laurence.akashic.core.aggregate.AggregateLoadResult
@@ -76,12 +76,12 @@ class EventSourcingBuilderIntegrationTest : PostgresTestCase() {
   }
 
   @Test
-  fun `exposed backend end-to-end command, subscription, snapshot maintenance, and reload`() {
+  fun `postgres backend end-to-end command, subscription, snapshot maintenance, and reload`() {
     val db = database
     val backend =
-        BackendProviderExposed(
+        BackendProviderPostgres(
             database = db,
-            subscriptionOwnershipProvider = SubscriptionOwnershipExposed(db),
+            subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(db),
         )
     runBlocking { verifyEndToEndFlow(backend) }
   }

@@ -1,16 +1,16 @@
 package codes.laurence.akashic.examples.bank
 
-import codes.laurence.akashic.backend.exposed.BackendProviderExposed
-import codes.laurence.akashic.backend.exposed.CheckpointStoreProviderExposed
-import codes.laurence.akashic.backend.exposed.DBMigrationManagerEventSourcing
-import codes.laurence.akashic.backend.exposed.ExposedSubscriptionConfig
-import codes.laurence.akashic.backend.exposed.SnapshotStoreProviderExposed
-import codes.laurence.akashic.backend.exposed.SubjectKeyStoreExposed
-import codes.laurence.akashic.backend.exposed.SubscriptionOwnershipExposed
 import codes.laurence.akashic.backend.kurrent.BackendProviderKurrent
 import codes.laurence.akashic.backend.kurrent.CheckpointKurrent
 import codes.laurence.akashic.backend.kurrent.CheckpointKurrentSerializer
 import codes.laurence.akashic.backend.kurrent.KurrentConfig
+import codes.laurence.akashic.backend.postgres.BackendProviderPostgres
+import codes.laurence.akashic.backend.postgres.CheckpointStoreProviderPostgres
+import codes.laurence.akashic.backend.postgres.DBMigrationManagerEventSourcing
+import codes.laurence.akashic.backend.postgres.PostgresSubscriptionConfig
+import codes.laurence.akashic.backend.postgres.SnapshotStoreProviderPostgres
+import codes.laurence.akashic.backend.postgres.SubjectKeyStorePostgres
+import codes.laurence.akashic.backend.postgres.SubscriptionOwnershipPostgres
 import codes.laurence.akashic.core.aggregate.AggregateCachePolicy
 import codes.laurence.akashic.core.backends.BackendProvider
 import codes.laurence.akashic.core.backends.builders.aggregates.aggregateStack
@@ -85,22 +85,22 @@ fun connectPostgres(r2dbcUrl: String, user: String, password: String): R2dbcData
   )
 }
 
-fun postgresBackend(database: R2dbcDatabase): BackendProviderExposed =
-    BackendProviderExposed(
+fun postgresBackend(database: R2dbcDatabase): BackendProviderPostgres =
+    BackendProviderPostgres(
         database = database,
-        subscriptionOwnershipProvider = SubscriptionOwnershipExposed(database),
+        subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(database),
     )
 
-fun postgresBackendTuned(database: R2dbcDatabase): BackendProviderExposed =
-    BackendProviderExposed(
+fun postgresBackendTuned(database: R2dbcDatabase): BackendProviderPostgres =
+    BackendProviderPostgres(
         database = database,
         subscriptionConfig =
-            ExposedSubscriptionConfig(
+            PostgresSubscriptionConfig(
                 pollInterval = 50.milliseconds,
                 options = SubscriptionOptions(maxBatchSize = 500, channelCapacity = 2),
             ),
         subscriptionOwnershipProvider =
-            SubscriptionOwnershipExposed(database, leaseDuration = 15.seconds),
+            SubscriptionOwnershipPostgres(database, leaseDuration = 15.seconds),
     )
 
 /**
@@ -112,7 +112,7 @@ fun subjectVault(keyStore: SubjectKeyStore, wrappingKey: ByteArray): SubjectVaul
     SubjectVault(keyStore, AesGcmKeyWrapper(keyId = "wrapping-key-1", key = wrappingKey))
 
 fun postgresVault(database: R2dbcDatabase, wrappingKey: ByteArray): SubjectVault =
-    subjectVault(SubjectKeyStoreExposed(database), wrappingKey)
+    subjectVault(SubjectKeyStorePostgres(database), wrappingKey)
 
 fun memoryVault(wrappingKey: ByteArray): SubjectVault =
     subjectVault(SubjectKeyStoreInMemory(), wrappingKey)
@@ -126,10 +126,10 @@ fun kurrentClient(): KurrentDBClient =
 fun kurrentBackend(client: KurrentDBClient, database: R2dbcDatabase): BackendProviderKurrent =
     BackendProviderKurrent(
         client = client,
-        snapshotStoreProvider = SnapshotStoreProviderExposed(database),
+        snapshotStoreProvider = SnapshotStoreProviderPostgres(database),
         checkpointStoreProvider =
-            CheckpointStoreProviderExposed(database, CheckpointKurrentSerializer()),
-        subscriptionOwnershipProvider = SubscriptionOwnershipExposed(database),
+            CheckpointStoreProviderPostgres(database, CheckpointKurrentSerializer()),
+        subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(database),
     )
 
 fun kurrentGeneration(checkpoint: CheckpointKurrent?): String =

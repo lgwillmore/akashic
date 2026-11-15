@@ -1,11 +1,11 @@
 # PostgreSQL
 
-`akashic-backend-exposed` stores events, snapshots, checkpoints, subscription leases and subject keys in PostgreSQL, using
+`akashic-backend-postgres` stores events, snapshots, checkpoints, subscription leases and subject keys in PostgreSQL, using
 [Exposed](https://github.com/JetBrains/Exposed) over R2DBC, so no store call blocks a thread.
 
 ```kotlin
 dependencies {
-    implementation("codes.laurence.akashic:akashic-backend-exposed:%akashic_version%")
+    implementation("codes.laurence.akashic:akashic-backend-postgres:%akashic_version%")
 }
 ```
 
@@ -27,7 +27,7 @@ own Liquibase migrations.
 
 ## Build the provider
 
-`BackendProviderExposed` takes an Exposed `R2dbcDatabase` and the lease implementation:
+`BackendProviderPostgres` takes an Exposed `R2dbcDatabase` and the lease implementation:
 
 ```kotlin
 ```
@@ -74,12 +74,12 @@ Subscriptions poll the events table. The checkpoint is the event row ID (`Checkp
 
 ## Leases
 
-`SubscriptionOwnershipExposed` keeps one row per subscriber ID in `subscription_leases`. A lease lasts 30 seconds and
+`SubscriptionOwnershipPostgres` keeps one row per subscriber ID in `subscription_leases`. A lease lasts 30 seconds and
 is renewed every 10 by default. If an instance stops without releasing its lease, another takes over when it
 expires, so `leaseDuration` is the longest a subscriber sits idle after a crash.
 
 ## Custom table names
 
 `EventTableConfig`, `SnapshotTableConfig` and `CheckpointTableConfig` rename tables and columns when you manage the
-schema yourself, and `SubscriptionOwnershipExposed` takes a `tableName`. The shipped migrations create the default
+schema yourself, and `SubscriptionOwnershipPostgres` takes a `tableName`. The shipped migrations create the default
 names.
