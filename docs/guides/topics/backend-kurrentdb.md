@@ -93,7 +93,12 @@ generations from the position:
 
 ## Client lifecycle
 
-You create the `KurrentDBClient` and you close it, after the runners and sources that use it:
+You create the `KurrentDBClient` and you close it. Akashic has no connection settings of its own: build the client
+from KurrentDB's connection string with `KurrentDBConnectionString.parseOrThrow`, which carries the nodes or the
+discovery name, the credentials, TLS and its certificate, the default deadline, the keepalive and the node
+preference. The string holds the password, so keep it with the application's secrets and out of logs.
+
+Close the client after the runners and sources that use it:
 
 ```kotlin
 application.close()
