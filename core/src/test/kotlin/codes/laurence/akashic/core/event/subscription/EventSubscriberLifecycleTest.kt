@@ -16,6 +16,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -271,6 +272,75 @@ class EventSubscriberLifecycleTest {
       f.status.value = EventSubscriptionStatus.Live
       assertEquals("caught up", withTimeout(2.seconds) { changes.receive() })
       assertTrue(changes.tryReceive().isFailure)
+      runner.close()
+    }
+  }
+
+  @Test
+  fun `a source that leaves live is noticed though the status collector missed it being live`() {
+    runBlocking {
+      val f = Fixture()
+      // The first collector to be given CatchingUp once armed is held after it, as one slow to
+      // come back for the next value would be: by then the status has been Live and has left it
+      // again, and to that collector nothing has changed.
+      val hold = AtomicBoolean(false)
+      val held = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+      f.sourceStatus =
+          object : StateFlow<EventSubscriptionStatus> by f.status {
+            override suspend fun collect(
+                collector: FlowCollector<EventSubscriptionStatus>
+            ): Nothing =
+                f.status.collect { value ->
+                  collector.emit(value)
+                  if (value == EventSubscriptionStatus.CatchingUp &&
+                      hold.compareAndSet(true, false)) {
+                    held.complete(Unit)
+                    release.await()
+                  }
+                }
+          }
+      val changes = Channel<String>(Channel.UNLIMITED)
+      val eventEntered = CompletableDeferred<Unit>()
+      val finishEvents = CompletableDeferred<Unit>()
+      val subscriber =
+          object : Subscriber() {
+            override suspend fun onCaughtUp() {
+              changes.send("caught up")
+            }
+
+            override suspend fun onFellBehind() {
+              changes.send("fell behind")
+            }
+
+            override suspend fun onEvents(events: SubscriptionBatch<CounterEvent, CheckpointLong>) {
+              if (events.last().checkpoint == CheckpointLong(2)) {
+                eventEntered.complete(Unit)
+                finishEvents.await()
+              }
+            }
+          }
+      val runner = f.runner(subscriber)
+      runner.start()
+      f.opened.await()
+      f.batches.send(batch(1))
+      f.status.value = EventSubscriptionStatus.Live
+      assertEquals("caught up", withTimeout(2.seconds) { changes.receive() })
+      f.batches.send(batch(2))
+      assertEquals("fell behind", withTimeout(2.seconds) { changes.receive() })
+      eventEntered.await()
+
+      hold.set(true)
+      f.status.value = EventSubscriptionStatus.CatchingUp
+      withTimeout(2.seconds) { held.await() }
+      f.status.value = EventSubscriptionStatus.Live
+      finishEvents.complete(Unit)
+      assertEquals("caught up", withTimeout(2.seconds) { changes.receive() })
+      f.status.value = EventSubscriptionStatus.CatchingUp
+      release.complete(Unit)
+
+      assertEquals("fell behind", withTimeout(2.seconds) { changes.receive() })
       runner.close()
     }
   }
