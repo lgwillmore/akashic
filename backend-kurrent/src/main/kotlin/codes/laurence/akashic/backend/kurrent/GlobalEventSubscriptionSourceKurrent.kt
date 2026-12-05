@@ -8,6 +8,7 @@ import codes.laurence.akashic.core.event.subscription.GlobalEventSubscriptionSou
 import codes.laurence.akashic.core.event.subscription.SubscriptionOptions
 import codes.laurence.akashic.core.event.subscription.SubscriptionSourceLifecycle
 import codes.laurence.akashic.core.event.subscription.SubscriptionStart
+import io.kurrent.dbclient.Checkpointer
 import io.kurrent.dbclient.KurrentDBClient
 import io.kurrent.dbclient.SubscribeToAllOptions
 import io.kurrent.dbclient.SubscriptionFilter
@@ -39,13 +40,17 @@ class GlobalEventSubscriptionSourceKurrent<EVENT : Any, EVENT_PERSISTED : Any>(
       options: SubscriptionOptions?,
   ): EventSubscription<EVENT, CheckpointKurrent> {
     val effectiveOptions = options ?: subscriptionConfig.options
-    val subscriptionFilter =
-        SubscriptionFilter.newBuilder().addStreamNamePrefix(streamIds.allAggregatesPrefix()).build()
-    val kurrentOptions =
-        SubscribeToAllOptions.get().apply {
-          applyStart(start)
-          filter(subscriptionFilter)
-        }
+    val kurrentOptions = { checkpointer: Checkpointer ->
+      SubscribeToAllOptions.get().apply {
+        applyStart(start)
+        filter(
+            SubscriptionFilter.newBuilder()
+                .addStreamNamePrefix(streamIds.allAggregatesPrefix())
+                .withMaxWindow(KURRENT_FILTER_WINDOW)
+                .withCheckpointer(checkpointer, subscriptionConfig.readThroughInterval)
+                .build())
+      }
+    }
     return kurrentSubscription(
         lifecycle = lifecycle,
         client = client,

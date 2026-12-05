@@ -5,6 +5,7 @@ import codes.laurence.akashic.core.codec.Codec
 import codes.laurence.akashic.core.event.subscription.EventFilter
 import codes.laurence.akashic.core.event.subscription.EventSubscription
 import codes.laurence.akashic.core.event.subscription.EventSubscriptionStatus
+import codes.laurence.akashic.core.event.subscription.SourceBatch
 import codes.laurence.akashic.core.event.subscription.SubscriptionEvent
 import codes.laurence.akashic.core.event.subscription.SubscriptionOptions
 import codes.laurence.akashic.core.event.subscription.SubscriptionSourceLifecycle
@@ -120,7 +121,7 @@ internal class PostgresSubscriptionLoop<EVENT : Any>(
               }
               if (batch.isNotEmpty()) {
                 status.value = EventSubscriptionStatus.CatchingUp
-                send(batch)
+                send(SourceBatch(batch))
                 lastPosition = batch.last().checkpoint.id
               }
               undecodable?.let { throw it }

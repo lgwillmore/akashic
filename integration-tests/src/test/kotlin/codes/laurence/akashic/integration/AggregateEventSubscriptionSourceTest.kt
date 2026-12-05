@@ -114,7 +114,7 @@ class AggregateEventSubscriptionSourceTest {
               causedBy = causedBy)
 
           val subscription = harness.source.subscribeToEvents(SubscriptionStart.FromBeginning)
-          val batch = withTimeout(2_000) { subscription.batches.receive() }
+          val batch = withTimeout(2_000) { subscription.receiveEvents() }
           val committed = batch.single().committedEvent
           assertThat(committed.commandId, harness.name).isEqualTo(commandId)
           assertThat(committed.correlationId, harness.name).isEqualTo(correlationId)
@@ -139,7 +139,7 @@ class AggregateEventSubscriptionSourceTest {
           harness.store.appendAggregateEvents(null, aggregateId, events)
 
           val initial = harness.source.subscribeToEvents()
-          val firstBatch = withTimeout(2_000) { initial.batches.receive() }
+          val firstBatch = withTimeout(2_000) { initial.receiveEvents() }
           val checkpoint = firstBatch.last().checkpoint
           initial.batches.cancel()
 
@@ -149,8 +149,8 @@ class AggregateEventSubscriptionSourceTest {
           try {
             withTimeout(2_000) {
               while (resumedEvents.size < events.size - firstBatch.size) {
-                resumed.batches
-                    .receive()
+                resumed
+                    .receiveEvents()
                     .filterIsInstance<SubscriptionEvent<CounterEvent, *>>()
                     .forEach { resumedEvents += it.event }
               }
@@ -186,7 +186,7 @@ class AggregateEventSubscriptionSourceTest {
           val newEvent = counterEventIncrementedFixture(aggregateId)
           harness.store.appendAggregateEvents(0, aggregateId, listOf(newEvent))
           try {
-            val received = withTimeout(2_000) { subscription.batches.receive() }
+            val received = withTimeout(2_000) { subscription.receiveEvents() }
             assertThat(
                     received.filterIsInstance<SubscriptionEvent<CounterEvent, *>>().map {
                       it.event
@@ -214,7 +214,7 @@ class AggregateEventSubscriptionSourceTest {
           harness.store.appendAggregateEvents(null, aggregateId, listOf(started, noOp))
           val subscription = harness.source.subscribeToEvents()
           try {
-            val received = withTimeout(2_000) { subscription.batches.receive() }
+            val received = withTimeout(2_000) { subscription.receiveEvents() }
 
             assertThat(received.map { it.event }, harness.name).containsExactly(started, noOp)
             assertThat(received.map { it.version }, harness.name).containsExactly(0L, 1L)
@@ -254,7 +254,7 @@ class AggregateEventSubscriptionSourceTest {
           val received = mutableListOf<CounterEvent>()
           withTimeout(2_000) {
             while (received.size < events.size) {
-              received += subscription.batches.receive().map { it.event }
+              received += subscription.receiveEvents().map { it.event }
             }
             subscription.status.first { it == EventSubscriptionStatus.Live }
           }
@@ -290,7 +290,7 @@ class AggregateEventSubscriptionSourceTest {
               val received = mutableListOf<CounterEvent>()
               withTimeout(2_000) {
                 while (received.size < events.size) {
-                  val batch = subscription.batches.receive()
+                  val batch = subscription.receiveEvents()
                   assertThat(batch.size, harness.name).isEqualTo(1)
                   received += batch.map { it.event }
                 }
@@ -340,7 +340,7 @@ class AggregateEventSubscriptionSourceTest {
           val event = counterEventStartedFixture()
           harness.store.appendAggregateEvents(null, aggregateId, listOf(event))
 
-          val received = withTimeout(2_000) { active.batches.receive() }
+          val received = withTimeout(2_000) { active.receiveEvents() }
           assertThat(received.map { it.event }, harness.name).containsExactly(event)
           assertThat(active.status.value == EventSubscriptionStatus.Disconnected, harness.name)
               .isFalse()

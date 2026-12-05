@@ -8,6 +8,7 @@ import codes.laurence.akashic.core.event.subscription.EventFilter
 import codes.laurence.akashic.core.event.subscription.EventSubscription
 import codes.laurence.akashic.core.event.subscription.EventSubscriptionStatus
 import codes.laurence.akashic.core.event.subscription.GlobalEventSubscriptionSource
+import codes.laurence.akashic.core.event.subscription.SourceBatch
 import codes.laurence.akashic.core.event.subscription.SubscriptionEvent
 import codes.laurence.akashic.core.event.subscription.SubscriptionOptions
 import codes.laurence.akashic.core.event.subscription.SubscriptionSourceLifecycle
@@ -106,7 +107,7 @@ class GlobalEventSubscriptionSourceInMemory<EVENT : Any, EVENT_PERSISTED : Any>(
                   }
               if (batch.isNotEmpty()) {
                 status.value = EventSubscriptionStatus.CatchingUp
-                send(batch)
+                send(SourceBatch(batch))
                 last = batch.last().checkpoint.id
                 yield()
               } else {

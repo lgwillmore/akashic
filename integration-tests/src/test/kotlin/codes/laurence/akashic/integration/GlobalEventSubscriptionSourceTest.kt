@@ -126,7 +126,7 @@ class GlobalEventSubscriptionSourceTest {
         try {
           withTimeout(20000) {
             while (received.size < 2) {
-              val batch = sub.batches.receive()
+              val batch = sub.receiveEvents()
               batch.filterIsInstance<SubscriptionEvent<CounterEvent, *>>().forEach {
                 received.add(it)
               }
@@ -176,7 +176,7 @@ class GlobalEventSubscriptionSourceTest {
         try {
           withTimeout(10000) {
             while (received.isEmpty()) {
-              val batch = sub.batches.receive()
+              val batch = sub.receiveEvents()
               batch.filterIsInstance<SubscriptionEvent<CounterEvent, *>>().forEach {
                 received.add(it)
               }

@@ -232,6 +232,13 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
       }
     }
 
+    // Events put the subscriber behind until they are handled. A position with no events does not:
+    // there was nothing in it for this subscriber.
+    suspend fun process(batch: SourceBatch<EVENT, CHECKPOINT>, preceding: CHECKPOINT?): CHECKPOINT {
+      if (batch.events.isNotEmpty()) fallBehind()
+      return processBatch(batch, preceding, fence)
+    }
+
     // The source's status is a state, and a collector of it sees the latest value, not every one.
     // Readiness therefore follows what the status is when it is looked at, never a value collected
     // earlier: a collector held up after reading one would otherwise act on a status long gone.
@@ -271,8 +278,7 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
         if (queued.isClosed) break
         val batch = queued.getOrNull()
         if (batch != null) {
-          fallBehind()
-          checkpoint = processBatch(batch, checkpoint, fence)
+          checkpoint = process(batch, checkpoint)
           continue
         }
         // The status collector sees a change only when the value differs from the last it saw, so
@@ -287,21 +293,19 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
             }
         val received =
             try {
-              select<List<SubscriptionEvent<EVENT, CHECKPOINT>>?> {
+              select<Received<EVENT, CHECKPOINT>> {
                 subscription.batches.onReceiveCatching {
                   it.exceptionOrNull()?.let { cause -> throw cause }
-                  it.getOrNull()
+                  Received(it.getOrNull(), ended = it.isClosed)
                 }
-                signals.onReceive { emptyList() }
-                statusTurned.onAwait { emptyList() }
+                signals.onReceive { Received(null) }
+                statusTurned.onAwait { Received(null) }
               }
             } finally {
               statusTurned.cancel()
-            } ?: break
-        if (received.isNotEmpty()) {
-          fallBehind()
-          checkpoint = processBatch(received, checkpoint, fence)
-        }
+            }
+        if (received.ended) break
+        received.batch?.let { checkpoint = process(it, checkpoint) }
       }
       checkpoint
     } finally {
@@ -375,19 +379,25 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
     }
   }
 
+  /**
+   * Hands the batch's events to the subscriber and moves the checkpoint to where the batch brings
+   * it, which is past its last event when the source read further and found nothing more.
+   */
   private suspend fun processBatch(
-      events: List<SubscriptionEvent<EVENT, CHECKPOINT>>,
+      batch: SourceBatch<EVENT, CHECKPOINT>,
       precedingCheckpoint: CHECKPOINT?,
       fence: LeaseFence?,
   ): CHECKPOINT {
     currentCoroutineContext().ensureActive()
-    val batch = SubscriptionBatch(events, precedingCheckpoint)
-    subscriber.onEvents(batch)
-    val nextCheckpoint = events.last().checkpoint
+    if (batch.events.isNotEmpty()) {
+      subscriber.onEvents(SubscriptionBatch(batch.events, precedingCheckpoint))
+    }
+    val nextCheckpoint = batch.checkpoint
     when (val checkpointingPolicy = subscriber.checkpointing) {
       is CheckpointingPolicy.Auto ->
           checkpointStore.save(checkpointingPolicy.subscriberId, nextCheckpoint, fence)
-      is CheckpointingPolicy.Manual<CHECKPOINT> -> Unit
+      is CheckpointingPolicy.Manual<CHECKPOINT> ->
+          batch.readThrough?.let { subscriber.onReadThrough(it) }
     }
     handled = nextCheckpoint
     return nextCheckpoint
@@ -405,6 +415,12 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
         is CheckpointingPolicy.Auto -> checkpointStore.load(checkpointingPolicy.subscriberId)
         is CheckpointingPolicy.Manual<CHECKPOINT> -> currentCheckpoint
       }
+
+  /** What a wait for the source gave: a batch, a wake-up with none, or the end of delivery. */
+  private class Received<EVENT, CHECKPOINT : Checkpoint>(
+      val batch: SourceBatch<EVENT, CHECKPOINT>?,
+      val ended: Boolean = false,
+  )
 
   private data class SubscriptionContext(
       val runJob: Job,

@@ -46,12 +46,45 @@ data class SubscriptionEvent<EVENT, CHECKPOINT : Checkpoint>(
     get() = committedEvent.version
 }
 
+/**
+ * What a source delivers at once: ordered events, and how far the source has read. [readThrough] is
+ * set when the source read past the last of [events] and found nothing more for this subscription,
+ * as a source that filters does; a batch may then hold no events at all. Resuming after
+ * [checkpoint] misses nothing, so saving it keeps a subscription whose events are rare from reading
+ * again, after a restart, everything it had already passed over.
+ */
+data class SourceBatch<EVENT, CHECKPOINT : Checkpoint>(
+    val events: List<SubscriptionEvent<EVENT, CHECKPOINT>>,
+    val readThrough: CHECKPOINT? = null,
+) : List<SubscriptionEvent<EVENT, CHECKPOINT>> by events {
+  init {
+    require(events.isNotEmpty() || readThrough != null) {
+      "A source batch holds events or says how far the source has read"
+    }
+  }
+
+  /** The position this batch brings a subscription to. */
+  val checkpoint: CHECKPOINT
+    get() = readThrough ?: events.last().checkpoint
+}
+
 data class EventSubscription<EVENT, CHECKPOINT : Checkpoint>(
-    val batches: ReceiveChannel<List<SubscriptionEvent<EVENT, CHECKPOINT>>>,
+    val batches: ReceiveChannel<SourceBatch<EVENT, CHECKPOINT>>,
     val status: StateFlow<EventSubscriptionStatus>,
     /** Sources with producers supply a completion hook that joins their resource cleanup. */
     private val awaitTermination: suspend () -> Unit = {},
 ) {
+  /**
+   * The next batch that holds events, passing over those that only say how far the source has read.
+   * For reading a subscription directly; a [SubscriptionRunner] handles both.
+   */
+  suspend fun receiveEvents(): SourceBatch<EVENT, CHECKPOINT> {
+    while (true) {
+      val batch = batches.receive()
+      if (batch.events.isNotEmpty()) return batch
+    }
+  }
+
   /** Cancels delivery and joins the backend producer, including its cleanup. */
   suspend fun cancelAndJoin() {
     batches.cancel()

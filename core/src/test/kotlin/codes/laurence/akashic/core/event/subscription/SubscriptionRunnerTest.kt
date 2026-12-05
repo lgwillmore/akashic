@@ -116,6 +116,74 @@ class SubscriptionRunnerTest {
   }
 
   @Test
+  fun `a position the source read through with no events is saved, and the subscriber is not called`() {
+    runBlocking {
+      val source = ControllableSource()
+      val checkpointStore = RecordingCheckpointStore()
+      val preceding = mutableListOf<CheckpointLong?>()
+      val handled = CompletableDeferred<Unit>()
+      val subscriber =
+          object : EventSubscriber<CounterEvent, CheckpointLong> {
+            override val checkpointing = CheckpointingPolicy.Auto("read-through")
+
+            override suspend fun onEvents(events: SubscriptionBatch<CounterEvent, CheckpointLong>) {
+              preceding += events.precedingCheckpoint
+              if (preceding.size == 2) handled.complete(Unit)
+            }
+          }
+      val runner =
+          SubscriptionRunner(
+              source, subscriber, checkpointStore, SingleInstanceSubscriptionOwnership)
+
+      runner.start()
+      val batches = source.awaitSubscription().batches
+      // An event at 1 with the source read on to 5, nothing at all up to 9, then an event at 10.
+      batches.send(SourceBatch(batch(1).events, readThrough = CheckpointLong(5)))
+      batches.send(SourceBatch(emptyList(), readThrough = CheckpointLong(9)))
+      batches.send(batch(10))
+      withTimeout(1_000) { handled.await() }
+      runner.close()
+
+      assertThat(checkpointStore.saved)
+          .containsExactly(CheckpointLong(5), CheckpointLong(9), CheckpointLong(10))
+      assertThat(preceding).containsExactly(null, CheckpointLong(9))
+    }
+  }
+
+  @Test
+  fun `a subscriber that keeps its own checkpoint is told what the source read through`() {
+    runBlocking {
+      val source = ControllableSource()
+      val checkpointStore = RecordingCheckpointStore()
+      val told = CompletableDeferred<CheckpointLong>()
+      val subscriber =
+          object : EventSubscriber<CounterEvent, CheckpointLong> {
+            override val checkpointing = CheckpointingPolicy.Manual<CheckpointLong>(null)
+
+            override suspend fun onEvents(events: SubscriptionBatch<CounterEvent, CheckpointLong>) =
+                Unit
+
+            override suspend fun onReadThrough(checkpoint: CheckpointLong) {
+              told.complete(checkpoint)
+            }
+          }
+      val runner =
+          SubscriptionRunner(
+              source, subscriber, checkpointStore, SingleInstanceSubscriptionOwnership)
+
+      runner.start()
+      source
+          .awaitSubscription()
+          .batches
+          .send(SourceBatch(emptyList(), readThrough = CheckpointLong(9)))
+
+      assertThat(withTimeout(1_000) { told.await() }).isEqualTo(CheckpointLong(9))
+      runner.close()
+      assertThat(checkpointStore.saved).isEmpty()
+    }
+  }
+
+  @Test
   fun `checkpoint save failure reconnects from previous durable checkpoint`() {
     runBlocking {
       val eventBatch = batch(1)
@@ -171,7 +239,7 @@ class SubscriptionRunnerTest {
             ): EventSubscription<CounterEvent, CheckpointLong> {
               starts += start
               val after = (start as SubscriptionStart.AfterCheckpoint).checkpoint.id
-              val batches = Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>(3)
+              val batches = Channel<SourceBatch<CounterEvent, CheckpointLong>>(3)
               for (id in (after + 1)..3) batches.trySend(batch(id)).getOrThrow()
               return EventSubscription(
                   batches, MutableStateFlow(EventSubscriptionStatus.CatchingUp))
@@ -237,7 +305,7 @@ class SubscriptionRunnerTest {
             ): EventSubscription<CounterEvent, CheckpointLong> {
               starts += start
               val after = (start as SubscriptionStart.AfterCheckpoint).checkpoint.id
-              val batches = Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>(1)
+              val batches = Channel<SourceBatch<CounterEvent, CheckpointLong>>(1)
               if (after == 0L) batches.trySend(batch(1)).getOrThrow()
               return EventSubscription(
                   batches, MutableStateFlow(EventSubscriptionStatus.CatchingUp))
@@ -494,8 +562,7 @@ class SubscriptionRunnerTest {
   fun `a source that left live and came back unseen still reports caught up`() {
     runBlocking {
       val status = MissedChangeStatus()
-      val batches =
-          Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>(Channel.UNLIMITED)
+      val batches = Channel<SourceBatch<CounterEvent, CheckpointLong>>(Channel.UNLIMITED)
       val caughtUp = Channel<Unit>(Channel.UNLIMITED)
       val subscriber =
           object : EventSubscriber<CounterEvent, CheckpointLong> {
@@ -550,9 +617,9 @@ class SubscriptionRunnerTest {
         override suspend fun onEvents(events: SubscriptionBatch<CounterEvent, CheckpointLong>) {}
       }
 
-  private fun batch(checkpoint: Long): List<SubscriptionEvent<CounterEvent, CheckpointLong>> {
+  private fun batch(checkpoint: Long): SourceBatch<CounterEvent, CheckpointLong> {
     val event = counterEventStartedFixture()
-    return listOf(
+    return sourceBatchOf(
         SubscriptionEvent(
             checkpoint = CheckpointLong(checkpoint),
             committedEvent = event.committed("counter", 0)))
@@ -646,7 +713,7 @@ class SubscriptionRunnerTest {
   }
 
   private class ReplayingSource(
-      private val replayBatch: List<SubscriptionEvent<CounterEvent, CheckpointLong>>,
+      private val replayBatch: SourceBatch<CounterEvent, CheckpointLong>,
   ) : EventSubscriptionSource<CounterEvent, CheckpointLong> {
     val starts = mutableListOf<SubscriptionStart<CheckpointLong>>()
     private var closed = false
@@ -660,7 +727,7 @@ class SubscriptionRunnerTest {
         options: SubscriptionOptions?,
     ): EventSubscription<CounterEvent, CheckpointLong> {
       starts += start
-      val batches = Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>(1)
+      val batches = Channel<SourceBatch<CounterEvent, CheckpointLong>>(1)
       batches.trySend(replayBatch).getOrThrow()
       return EventSubscription(batches, MutableStateFlow(EventSubscriptionStatus.CatchingUp))
     }
@@ -687,7 +754,7 @@ class SubscriptionRunnerTest {
   }
 
   private class MissedChangeSource(
-      private val batches: Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>,
+      private val batches: Channel<SourceBatch<CounterEvent, CheckpointLong>>,
       private val status: StateFlow<EventSubscriptionStatus>,
   ) : EventSubscriptionSource<CounterEvent, CheckpointLong> {
     override val isClosed = false
@@ -702,8 +769,12 @@ class SubscriptionRunnerTest {
   }
 
   private data class ControlledSubscription(
-      val batches: Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>,
+      val batches: Channel<SourceBatch<CounterEvent, CheckpointLong>>,
       val status: MutableStateFlow<EventSubscriptionStatus> =
           MutableStateFlow(EventSubscriptionStatus.Initialising),
   )
 }
+
+private fun sourceBatchOf(
+    vararg events: SubscriptionEvent<CounterEvent, CheckpointLong>
+): SourceBatch<CounterEvent, CheckpointLong> = SourceBatch(events.toList())
