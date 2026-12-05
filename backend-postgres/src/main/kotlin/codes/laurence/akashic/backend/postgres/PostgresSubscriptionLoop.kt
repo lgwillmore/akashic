@@ -73,7 +73,6 @@ internal class PostgresSubscriptionLoop<EVENT : Any>(
     private val scope: Op<Boolean>?,
     private val lifecycle: SubscriptionSourceLifecycle,
     private val logger: KLogger,
-    private val errorRetryInterval: Duration,
 ) {
 
   fun subscribe(
@@ -99,31 +98,45 @@ internal class PostgresSubscriptionLoop<EVENT : Any>(
                 else EventSubscriptionStatus.CatchingUp
 
             while (!isClosedForSend) {
-              try {
-                val mark = idle.mark()
-                val scanned = readPage(lastPosition, filter, options.maxBatchSize)
-                // Decode outside the transaction: the codec may suspend on I/O.
-                val batch =
-                    scanned.map { stored ->
+              val mark = idle.mark()
+              val scanned = readPage(lastPosition, filter, options.maxBatchSize)
+              // Decode outside the transaction: the codec may suspend on I/O. An event that cannot
+              // be decoded is never passed over, so the events before it in the page are sent and
+              // the failure then ends the subscription.
+              val batch = ArrayList<SubscriptionEvent<EVENT, CheckpointLong>>(scanned.size)
+              var undecodable: Exception? = null
+              for (stored in scanned) {
+                try {
+                  batch +=
                       SubscriptionEvent(
                           checkpoint = CheckpointLong(stored.id),
                           committedEvent = stored.toCommittedEvent(codec))
-                    }
-                if (batch.isNotEmpty()) {
-                  status.value = EventSubscriptionStatus.CatchingUp
-                  send(batch)
-                  lastPosition = batch.last().checkpoint.id
-                } else {
-                  status.value = EventSubscriptionStatus.Live
-                  idle.awaitMore(mark)
+                } catch (e: CancellationException) {
+                  throw e
+                } catch (e: Exception) {
+                  undecodable = e
+                  break
                 }
-              } catch (e: CancellationException) {
-                throw e
-              } catch (e: Exception) {
-                logger.error(e) { "Error reading subscription events" }
-                delay(errorRetryInterval)
+              }
+              if (batch.isNotEmpty()) {
+                status.value = EventSubscriptionStatus.CatchingUp
+                send(batch)
+                lastPosition = batch.last().checkpoint.id
+              }
+              undecodable?.let { throw it }
+              if (batch.isEmpty()) {
+                status.value = EventSubscriptionStatus.Live
+                idle.awaitMore(mark)
               }
             }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // A read or a decode that fails ends the subscription with its cause, as the other
+            // backends' do, so whoever runs it sees the failure and decides when to come back. A
+            // subscription that slept and read again here would stay Live while delivering nothing.
+            logger.error(e) { "Subscription ended: reading or decoding events failed" }
+            throw e
           } finally {
             status.value = EventSubscriptionStatus.Disconnected
             lifecycle.untrack(status)

@@ -98,7 +98,9 @@ old variant, converting it to whatever the current domain model needs.
 - Never change a field's type.
 - Never rename a stored event name in `EventTypeNames`.
 - Give every added field a default.
-- Bytes that cannot be decoded are an error. Replay and subscriptions stop on them; they are never skipped.
+- Bytes that cannot be decoded are an error. Replay and subscriptions stop on them; they are never skipped. A
+  subscription delivers the events before the one it cannot decode and then ends with the failure, on every backend,
+  so a runner reconnects after `reconnectDelay`, logs it, and its subscriber is not left caught up.
 
 > `DirectCodec` uses one class as both models. It is convenient in tests, but any domain change then alters stored
 > data, so do not use it for events you intend to keep.
