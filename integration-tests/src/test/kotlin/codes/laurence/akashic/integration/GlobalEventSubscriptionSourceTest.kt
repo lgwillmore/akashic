@@ -2,9 +2,12 @@ package codes.laurence.akashic.integration
 
 import assertk.assertThat
 import assertk.assertions.*
-import codes.laurence.akashic.backend.exposed.GlobalEventSubscriptionSourceExposed
-import codes.laurence.akashic.backend.exposed.counterEventStoreExposed
-import codes.laurence.akashic.backend.exposed.databasePostgres
+import codes.laurence.akashic.backend.postgres.GlobalEventSubscriptionSourcePostgresNotify
+import codes.laurence.akashic.backend.postgres.GlobalEventSubscriptionSourcePostgresPolling
+import codes.laurence.akashic.backend.postgres.PostgresNotifyListener
+import codes.laurence.akashic.backend.postgres.connectionFactory
+import codes.laurence.akashic.backend.postgres.counterEventStorePostgres
+import codes.laurence.akashic.backend.postgres.databasePostgres
 import codes.laurence.akashic.core.aggregate.CommandId
 import codes.laurence.akashic.core.aggregate.CorrelationId
 import codes.laurence.akashic.core.aggregate.EventReference
@@ -30,7 +33,8 @@ class GlobalEventSubscriptionSourceTest {
   data class GlobalEventSubscriptionSourceTestHarness(
       val name: String,
       val globalStore: GlobalEventSubscriptionSource<CounterEvent, *>,
-      val writeStores: List<AggregateEventStore<CounterEvent>>
+      val writeStores: List<AggregateEventStore<CounterEvent>>,
+      val close: suspend () -> Unit = { globalStore.close() },
   )
 
   private fun createHarnesses(): List<GlobalEventSubscriptionSourceTestHarness> {
@@ -39,14 +43,30 @@ class GlobalEventSubscriptionSourceTest {
 
     val counterGlobalTypes = EventTypeNames.Global(CounterTypeNames.events)
 
+    val listener = PostgresNotifyListener(db.connectionFactory())
+    val notifySource =
+        GlobalEventSubscriptionSourcePostgresNotify(
+            db, CounterEventSerializer, counterGlobalTypes, listener)
+
     return listOf(
         GlobalEventSubscriptionSourceTestHarness(
-            name = "Postgres",
+            name = "PostgresPolling",
             globalStore =
-                GlobalEventSubscriptionSourceExposed(
+                GlobalEventSubscriptionSourcePostgresPolling(
                     db, CounterEventSerializer, counterGlobalTypes),
             writeStores =
-                listOf(counterEventStoreExposed(db, "AggA"), counterEventStoreExposed(db, "AggB"))),
+                listOf(
+                    counterEventStorePostgres(db, "AggA"), counterEventStorePostgres(db, "AggB"))),
+        GlobalEventSubscriptionSourceTestHarness(
+            name = "PostgresNotify",
+            globalStore = notifySource,
+            writeStores =
+                listOf(
+                    counterEventStorePostgres(db, "AggA"), counterEventStorePostgres(db, "AggB")),
+            close = {
+              notifySource.close()
+              listener.close()
+            }),
         GlobalEventSubscriptionSourceTestHarness(
             name = "InMemory",
             globalStore =
@@ -127,7 +147,7 @@ class GlobalEventSubscriptionSourceTest {
         assertThat(r2.causedBy, harness.name).isEqualTo(null)
         assertThat(r1.aggregateType).isEqualTo("AggA")
         assertThat(r2.aggregateType).isEqualTo("AggB")
-        harness.globalStore.close()
+        harness.close()
       }
     }
   }
@@ -168,7 +188,7 @@ class GlobalEventSubscriptionSourceTest {
 
         assertThat(received, harness.name).hasSize(1)
         assertThat(received[0].committedEvent.aggregateId, harness.name).isEqualTo(aggId1)
-        harness.globalStore.close()
+        harness.close()
       }
     }
   }

@@ -28,12 +28,16 @@ fun main(args: Array<String>) = runBlocking {
       erasureDemo(provider, memoryVault(wrappingKey()))
     }
     "postgres" -> {
-      val database = localPostgres()
+      val postgres = localPostgres()
+      val database = postgres.database
       demo(postgresApplication(database))
+      val notify = PostgresNotifyBackend(postgres)
+      demo(AccountApplication(notify.provider, ::postgresGeneration))
+      notify.close()
       erasureDemo(postgresBackend(database), postgresVault(database, wrappingKey()))
     }
     "kurrent" -> {
-      val database = localPostgres()
+      val database = localPostgres().database
       demo(kurrentApplication(localKurrent(), database))
       erasureDemo(kurrentBackend(localKurrent(), database), postgresVault(database, wrappingKey()))
     }

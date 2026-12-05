@@ -12,7 +12,7 @@ dependencies {
 ```
 
 `akashic-crypto` depends on `akashic-core` and `kotlinx-serialization-protobuf`, and encrypts with the JDK's AES-GCM.
-The PostgreSQL key store ships in `akashic-backend-exposed`.
+The PostgreSQL key store ships in `akashic-backend-postgres`.
 
 ## The three parts
 
@@ -107,7 +107,7 @@ One vault per deployment. The key store is shared by every instance, and the wra
 ```
 {src="src/main/kotlin/codes/laurence/akashic/examples/bank/Wiring.kt" include-symbol="subjectVault,postgresVault,memoryVault"}
 
-`SubjectKeyStoreExposed` keeps keys in the `subject_keys` table that the backend's migrations create. Two instances
+`SubjectKeyStorePostgres` keeps keys in the `subject_keys` table that the backend's migrations create. Two instances
 sealing a new subject's first value at the same time resolve to one key. `SubjectKeyStoreInMemory` serves tests and
 single-process applications.
 

@@ -26,7 +26,7 @@ plugins {
 include(
     ":core",
     ":crypto",
-    ":backend-exposed",
+    ":backend-postgres",
     ":backend-kurrent",
     ":integration-tests",
     ":example-bank-account",
@@ -34,7 +34,7 @@ include(
 
 project(":core").name = "akashic-core"
 project(":crypto").name = "akashic-crypto"
-project(":backend-exposed").name = "akashic-backend-exposed"
+project(":backend-postgres").name = "akashic-backend-postgres"
 project(":backend-kurrent").name = "akashic-backend-kurrent"
 
 // The guides quote its sources through the docs/guides/snippets symlink.

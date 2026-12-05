@@ -28,7 +28,7 @@ subscriptions and checkpoints, or snapshots across the supported backends.
 | --- | --- | --- | --- |
 | `core` | `akashic-core` | `codes.laurence.akashic.core.*` | Aggregates, store and subscription contracts, snapshots, checkpoints, codecs, provider SPI and builders, and the in-memory backend (`core.backends.inmemory`). Depends only on kotlinx-coroutines, kotlinx-serialization and kotlin-logging. |
 | `crypto` | `akashic-crypto` | `codes.laurence.akashic.crypto` | Cryptographic shredding of personal data: `Shredable`, `SealedP`, `SubjectVault`, the `SubjectKeyStore` and `KeyWrapper` SPIs, the in-memory key store and the AES-GCM wrapper. Depends only on core and kotlinx-serialization-protobuf. |
-| `backend-exposed` | `akashic-backend-exposed` | `codes.laurence.akashic.backend.exposed` | PostgreSQL on Exposed R2DBC: events, snapshots, checkpoints, subscription leases, subject keys, and the Liquibase change sets. |
+| `backend-postgres` | `akashic-backend-postgres` | `codes.laurence.akashic.backend.postgres` | PostgreSQL over Exposed R2DBC: events, polling and `LISTEN`/`NOTIFY` subscriptions, snapshots, checkpoints, subscription leases, subject keys, and the Liquibase change sets. |
 | `backend-kurrent` | `akashic-backend-kurrent` | `codes.laurence.akashic.backend.kurrent` | KurrentDB event streams and subscriptions. |
 | `integration-tests` | not published | `codes.laurence.akashic.integration` | Scenarios run against every backend: the shared event-store contract, subscription sources, the caching service over a shared store, and end-to-end builders. |
 
@@ -40,7 +40,7 @@ subscriptions and checkpoints, or snapshots across the supported backends.
   topic. Change a guide's code in the example module, never inline in the topic, and keep prose claims in step with
   the library. The Docs workflow builds the guides and the Dokka API reference and publishes both to GitHub Pages on
   each release.
-- Core never depends on a backend module. A backend depends on core through `api`, since its public types implement core contracts. `backend-exposed` also depends on `crypto` through `api` for `SubjectKeyStoreExposed`; crypto never depends on a backend.
+- Core never depends on a backend module. A backend depends on core through `api`, since its public types implement core contracts. `backend-postgres` also depends on `crypto` through `api` for `SubjectKeyStorePostgres`; crypto never depends on a backend.
 - Declarations that backends need from core but users must not rely on are public and marked `@AkashicInternalApi`
   (a `RequiresOptIn` error). The build opts every module in; keep everything else `internal` or `private`.
 - Test fixtures (`java-test-fixtures`) are shared between modules. Core's are also published, as the `akashic-core`
@@ -125,11 +125,11 @@ subscriptions and checkpoints, or snapshots across the supported backends.
 
 ## Persistence backends
 
-- Memory, PostgreSQL/Exposed, and Kurrent implement the same prepared-append contract and run the
+- Memory, PostgreSQL, and Kurrent implement the same prepared-append contract and run the
   same shared suite in `integration-tests`.
 - Keep public contracts organized by capability under `event.store` and `event.subscription`.
   Concrete adapters are organized by technology: `core.backends.inmemory` in core, and the
-  `backend-exposed` and `backend-kurrent` modules.
+  `backend-postgres` and `backend-kurrent` modules.
 - PostgreSQL has no receipt table. Its normal path is one transaction that validates the head and
   inserts prepared records. Only a stale head or version/event-ID constraint triggers an exact-range
   read: identical ordered IDs return `Committed`, a different/incomplete range returns `Conflict`,
@@ -138,10 +138,18 @@ subscriptions and checkpoints, or snapshots across the supported backends.
 - Keep stream version and global subscription checkpoint distinct. Stream version orders one
   aggregate; the database event row ID is the current global checkpoint.
 - Appends to one events table take a transaction-scoped advisory lock, so row IDs commit in order
-  and a polling subscriber never passes an ID still in flight. This serializes appends per table;
-  transaction-ID visibility is the path if append throughput ever needs more.
-- Subscriptions poll fast (in-memory 5ms, Postgres 20ms) and read-your-writes waits check every
-  10ms. Keep polling simple; no in-process wake-up signalling.
+  and a subscriber never passes an ID still in flight. This serializes appends per table;
+  transaction-ID visibility is the path if append throughput ever needs more. Each append also
+  `pg_notify`s the table's channel (`EventTableConfig.notifyChannel`, null to disable) with the
+  aggregate type as payload.
+- PostgreSQL subscriptions share one read loop (`PostgresSubscriptionLoop`) with two idle
+  strategies: Polling sleeps `pollInterval` (the default, 20ms); Notify waits on a counter kept by
+  `PostgresNotifyListener`, one `LISTEN` connection per process, with a `fallbackPollInterval`
+  (1s) that bounds a lost notification. The listener bumps every counter on (re)connect so
+  subscriptions re-read what they may have missed. Aggregate sources wake only on their aggregate
+  type's payload.
+- In-memory subscriptions poll fast (5ms) and read-your-writes waits check every 10ms. Keep polling
+  simple; wake-up signalling comes from the database (`NOTIFY`), never from in-process hooks.
 - `occurredAt` is event occurrence time. `preparedAt` is framework time frozen during preparation;
   both are canonical persisted metadata, not backend observation timestamps.
 - Do not add cross-aggregate transactions by default. Prefer events and process managers; reconsider
@@ -285,9 +293,9 @@ val commandResult = stack.service.handle(CounterCommand.NewCounter("counter-1", 
 val composedBackend = BackendProviderComposed(
     eventStore = kurrentEventStore,
     subscriptions = kurrentSubscriptions,
-    snapshots = exposedSnapshots,
-    checkpoints = exposedCheckpoints,
-    subscriptionOwnership = exposedOwnership,
+    snapshots = postgresSnapshots,
+    checkpoints = postgresCheckpoints,
+    subscriptionOwnership = postgresOwnership,
 )
 val productionStack = composedBackend.aggregateStack(CounterDefinition) {
   snapshots(CounterSnapshotDefinition)
@@ -332,15 +340,15 @@ val service = AggregateServiceReloading(repository)
 
 ## Testing
 
-- The Exposed backend runs on `exposed-r2dbc` with `r2dbc-postgresql`; nothing in a store blocks a thread. Liquibase
+- The PostgreSQL backend runs on `exposed-r2dbc` with `r2dbc-postgresql`; nothing in a store blocks a thread. Liquibase
   migrations stay on JDBC. The test fixture `databasePostgres()` gives each test a small pool that evicts idle
   connections, and `PostgresTestCase` closes it after each test; call `closePool()` on databases created elsewhere.
-- `backend-exposed`, `backend-kurrent` and `integration-tests` need PostgreSQL and KurrentDB: start them with
+- `backend-postgres`, `backend-kurrent` and `integration-tests` need PostgreSQL and KurrentDB: start them with
   `docker compose up -d --wait` (ports 55432 and 22113, overridable with the `AKASHIC_TEST_*` variables in
   `docker-compose.yml`). Core tests need nothing. Run one module with e.g. `./gradlew :akashic-core:test`.
 - PostgreSQL tests roll the event-sourcing tables back and migrate them again for each test, so they must not run
   concurrently; the `postgres-tests` convention serializes those test tasks across modules.
-- Run the complete shared event-store contract against memory, Exposed, and Kurrent (`integration-tests`). Keep
+- Run the complete shared event-store contract against memory, PostgreSQL, and Kurrent (`integration-tests`). Keep
   technology-specific mapping, lifecycle, stable-ID characterization, and performance tests in each
   backend module.
 - Cover exact retry before and after later tail, identical and different writer races, lost-response

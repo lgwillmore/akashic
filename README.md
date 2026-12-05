@@ -81,7 +81,7 @@ repositories {
 
 dependencies {
     implementation("codes.laurence.akashic:akashic-core:<version>")
-    implementation("codes.laurence.akashic:akashic-backend-exposed:<version>") // PostgreSQL
+    implementation("codes.laurence.akashic:akashic-backend-postgres:<version>") // PostgreSQL
     implementation("codes.laurence.akashic:akashic-backend-kurrent:<version>") // KurrentDB
 }
 ```
@@ -89,7 +89,7 @@ dependencies {
 | Artifact | Contents |
 | --- | --- |
 | `akashic-core` | Contracts, aggregate services, subscriptions, snapshots, and the in-memory backend |
-| `akashic-backend-exposed` | PostgreSQL backend on [Exposed](https://github.com/JetBrains/Exposed), with Liquibase migrations |
+| `akashic-backend-postgres` | PostgreSQL backend over R2DBC, with Liquibase migrations |
 | `akashic-crypto` | Cryptographic shredding of personal data: sealed fields in codecs, with the keys per data subject |
 | `akashic-backend-kurrent` | [KurrentDB](https://www.kurrent.io/) backend |
 

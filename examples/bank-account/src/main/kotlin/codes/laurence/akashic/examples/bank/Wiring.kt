@@ -1,16 +1,19 @@
 package codes.laurence.akashic.examples.bank
 
-import codes.laurence.akashic.backend.exposed.BackendProviderExposed
-import codes.laurence.akashic.backend.exposed.CheckpointStoreProviderExposed
-import codes.laurence.akashic.backend.exposed.DBMigrationManagerEventSourcing
-import codes.laurence.akashic.backend.exposed.ExposedSubscriptionConfig
-import codes.laurence.akashic.backend.exposed.SnapshotStoreProviderExposed
-import codes.laurence.akashic.backend.exposed.SubjectKeyStoreExposed
-import codes.laurence.akashic.backend.exposed.SubscriptionOwnershipExposed
 import codes.laurence.akashic.backend.kurrent.BackendProviderKurrent
 import codes.laurence.akashic.backend.kurrent.CheckpointKurrent
 import codes.laurence.akashic.backend.kurrent.CheckpointKurrentSerializer
 import codes.laurence.akashic.backend.kurrent.KurrentConfig
+import codes.laurence.akashic.backend.postgres.BackendProviderPostgres
+import codes.laurence.akashic.backend.postgres.CheckpointStoreProviderPostgres
+import codes.laurence.akashic.backend.postgres.DBMigrationManagerEventSourcing
+import codes.laurence.akashic.backend.postgres.EventSubscriptionProviderPostgresNotify
+import codes.laurence.akashic.backend.postgres.PostgresNotifyConfig
+import codes.laurence.akashic.backend.postgres.PostgresNotifyListener
+import codes.laurence.akashic.backend.postgres.PostgresPollingConfig
+import codes.laurence.akashic.backend.postgres.SnapshotStoreProviderPostgres
+import codes.laurence.akashic.backend.postgres.SubjectKeyStorePostgres
+import codes.laurence.akashic.backend.postgres.SubscriptionOwnershipPostgres
 import codes.laurence.akashic.core.aggregate.AggregateCachePolicy
 import codes.laurence.akashic.core.backends.BackendProvider
 import codes.laurence.akashic.core.backends.builders.aggregates.aggregateStack
@@ -25,6 +28,7 @@ import codes.laurence.akashic.crypto.SubjectVault
 import io.kurrent.dbclient.KurrentDBClient
 import io.r2dbc.pool.PoolingConnectionFactoryProvider
 import io.r2dbc.spi.ConnectionFactories
+import io.r2dbc.spi.ConnectionFactory
 import io.r2dbc.spi.ConnectionFactoryOptions
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -70,8 +74,11 @@ fun migratePostgres(jdbcUrl: String, user: String, password: String) {
   DBMigrationManagerEventSourcing(jdbcURL = jdbcUrl, dbUser = user, dbPassword = password).migrate()
 }
 
-/** Stores run over R2DBC; the pool keeps a few connections open for appends and polling. */
-fun connectPostgres(r2dbcUrl: String, user: String, password: String): R2dbcDatabase {
+/** The pooled connection factory the stores share, and the Exposed database built on it. */
+class PostgresConnection(val connectionFactory: ConnectionFactory, val database: R2dbcDatabase)
+
+/** Stores run over R2DBC; the pool keeps a few connections open for appends, reads and leases. */
+fun connectPostgres(r2dbcUrl: String, user: String, password: String): PostgresConnection {
   val options =
       ConnectionFactoryOptions.parse(r2dbcUrl)
           .mutate()
@@ -79,28 +86,53 @@ fun connectPostgres(r2dbcUrl: String, user: String, password: String): R2dbcData
           .option(ConnectionFactoryOptions.PASSWORD, password)
           .option(PoolingConnectionFactoryProvider.MAX_SIZE, 8)
           .build()
-  return R2dbcDatabase.connect(
-      connectionFactory = ConnectionFactories.get(options),
-      databaseConfig = R2dbcDatabaseConfig { connectionFactoryOptions = options },
-  )
+  val connectionFactory = ConnectionFactories.get(options)
+  val database =
+      R2dbcDatabase.connect(
+          connectionFactory = connectionFactory,
+          databaseConfig = R2dbcDatabaseConfig { connectionFactoryOptions = options },
+      )
+  return PostgresConnection(connectionFactory, database)
 }
 
-fun postgresBackend(database: R2dbcDatabase): BackendProviderExposed =
-    BackendProviderExposed(
+fun postgresBackend(database: R2dbcDatabase): BackendProviderPostgres =
+    BackendProviderPostgres(
         database = database,
-        subscriptionOwnershipProvider = SubscriptionOwnershipExposed(database),
+        subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(database),
     )
 
-fun postgresBackendTuned(database: R2dbcDatabase): BackendProviderExposed =
-    BackendProviderExposed(
+/**
+ * Subscriptions woken by `LISTEN`/`NOTIFY`: one listener connection per process, held for the life
+ * of the application, and a slow fallback poll in case a notification is lost while it reconnects.
+ */
+class PostgresNotifyBackend(postgres: PostgresConnection) {
+  val listener = PostgresNotifyListener(postgres.connectionFactory)
+  val provider =
+      BackendProviderPostgres(
+          database = postgres.database,
+          subscriptionProvider =
+              EventSubscriptionProviderPostgresNotify(
+                  postgres.database,
+                  listener,
+                  PostgresNotifyConfig(fallbackPollInterval = 5.seconds),
+              ),
+          subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(postgres.database),
+      )
+
+  /** After the runners and sources that read through it. */
+  suspend fun close() = listener.close()
+}
+
+fun postgresBackendTuned(database: R2dbcDatabase): BackendProviderPostgres =
+    BackendProviderPostgres(
         database = database,
         subscriptionConfig =
-            ExposedSubscriptionConfig(
+            PostgresPollingConfig(
                 pollInterval = 50.milliseconds,
                 options = SubscriptionOptions(maxBatchSize = 500, channelCapacity = 2),
             ),
         subscriptionOwnershipProvider =
-            SubscriptionOwnershipExposed(database, leaseDuration = 15.seconds),
+            SubscriptionOwnershipPostgres(database, leaseDuration = 15.seconds),
     )
 
 /**
@@ -112,7 +144,7 @@ fun subjectVault(keyStore: SubjectKeyStore, wrappingKey: ByteArray): SubjectVaul
     SubjectVault(keyStore, AesGcmKeyWrapper(keyId = "wrapping-key-1", key = wrappingKey))
 
 fun postgresVault(database: R2dbcDatabase, wrappingKey: ByteArray): SubjectVault =
-    subjectVault(SubjectKeyStoreExposed(database), wrappingKey)
+    subjectVault(SubjectKeyStorePostgres(database), wrappingKey)
 
 fun memoryVault(wrappingKey: ByteArray): SubjectVault =
     subjectVault(SubjectKeyStoreInMemory(), wrappingKey)
@@ -126,10 +158,10 @@ fun kurrentClient(): KurrentDBClient =
 fun kurrentBackend(client: KurrentDBClient, database: R2dbcDatabase): BackendProviderKurrent =
     BackendProviderKurrent(
         client = client,
-        snapshotStoreProvider = SnapshotStoreProviderExposed(database),
+        snapshotStoreProvider = SnapshotStoreProviderPostgres(database),
         checkpointStoreProvider =
-            CheckpointStoreProviderExposed(database, CheckpointKurrentSerializer()),
-        subscriptionOwnershipProvider = SubscriptionOwnershipExposed(database),
+            CheckpointStoreProviderPostgres(database, CheckpointKurrentSerializer()),
+        subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(database),
     )
 
 fun kurrentGeneration(checkpoint: CheckpointKurrent?): String =

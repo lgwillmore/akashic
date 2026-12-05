@@ -5,10 +5,10 @@ import assertk.assertions.containsExactly
 import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
-import codes.laurence.akashic.backend.exposed.counterEventStoreExposed
-import codes.laurence.akashic.backend.exposed.databasePostgres
 import codes.laurence.akashic.backend.kurrent.AggregateEventStoreKurrent
 import codes.laurence.akashic.backend.kurrent.testKurrentClient
+import codes.laurence.akashic.backend.postgres.counterEventStorePostgres
+import codes.laurence.akashic.backend.postgres.databasePostgres
 import codes.laurence.akashic.core.aggregate.CommandId
 import codes.laurence.akashic.core.aggregate.CorrelationId
 import codes.laurence.akashic.core.aggregate.EventReference
@@ -37,7 +37,7 @@ class AggregateEventStoreTest {
       listOf(
           "Postgres" to
               {
-                counterEventStoreExposed(databasePostgres()) as AggregateEventStore<CounterEvent>
+                counterEventStorePostgres(databasePostgres()) as AggregateEventStore<CounterEvent>
               },
           "InMemory" to { counterEventStoreInMemory() },
           "Kurrent" to

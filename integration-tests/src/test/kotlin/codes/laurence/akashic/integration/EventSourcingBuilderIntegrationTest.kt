@@ -4,9 +4,13 @@ import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotNull
-import codes.laurence.akashic.backend.exposed.BackendProviderExposed
-import codes.laurence.akashic.backend.exposed.PostgresTestCase
-import codes.laurence.akashic.backend.exposed.SubscriptionOwnershipExposed
+import codes.laurence.akashic.backend.postgres.BackendProviderPostgres
+import codes.laurence.akashic.backend.postgres.EventSubscriptionProviderPostgresNotify
+import codes.laurence.akashic.backend.postgres.PostgresNotifyConfig
+import codes.laurence.akashic.backend.postgres.PostgresNotifyListener
+import codes.laurence.akashic.backend.postgres.PostgresTestCase
+import codes.laurence.akashic.backend.postgres.SubscriptionOwnershipPostgres
+import codes.laurence.akashic.backend.postgres.connectionFactory
 import codes.laurence.akashic.core.aggregate.AggregateCachePolicy
 import codes.laurence.akashic.core.aggregate.AggregateChangeResult
 import codes.laurence.akashic.core.aggregate.AggregateLoadResult
@@ -29,6 +33,7 @@ import codes.laurence.akashic.core.stubs.CounterStateSchema
 import codes.laurence.akashic.core.stubs.envelope
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -76,14 +81,35 @@ class EventSourcingBuilderIntegrationTest : PostgresTestCase() {
   }
 
   @Test
-  fun `exposed backend end-to-end command, subscription, snapshot maintenance, and reload`() {
+  fun `postgres backend end-to-end command, subscription, snapshot maintenance, and reload`() {
     val db = database
     val backend =
-        BackendProviderExposed(
+        BackendProviderPostgres(
             database = db,
-            subscriptionOwnershipProvider = SubscriptionOwnershipExposed(db),
+            subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(db),
         )
     runBlocking { verifyEndToEndFlow(backend) }
+  }
+
+  @Test
+  fun `postgres notify backend end-to-end command, subscription, snapshot maintenance, and reload`() {
+    val db = database
+    val listener = PostgresNotifyListener(db.connectionFactory())
+    val backend =
+        BackendProviderPostgres(
+            database = db,
+            subscriptionProvider =
+                EventSubscriptionProviderPostgresNotify(
+                    db, listener, PostgresNotifyConfig(fallbackPollInterval = 30.seconds)),
+            subscriptionOwnershipProvider = SubscriptionOwnershipPostgres(db),
+        )
+    runBlocking {
+      try {
+        verifyEndToEndFlow(backend)
+      } finally {
+        listener.close()
+      }
+    }
   }
 
   private suspend fun verifyEndToEndFlow(backend: BackendProvider<CheckpointLong>) {
