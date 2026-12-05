@@ -1,6 +1,5 @@
 package codes.laurence.akashic.examples.bank
 
-import codes.laurence.akashic.backend.kurrent.KurrentConfig
 import codes.laurence.akashic.core.aggregate.AggregateLookupResult
 import codes.laurence.akashic.core.aggregate.AggregateService
 import codes.laurence.akashic.core.backends.BackendProvider
@@ -101,12 +100,9 @@ private fun localPostgres() =
         }
 
 private fun localKurrent() =
-    KurrentConfig(
-            hosts = listOf(env("AKASHIC_KURRENT_HOST", "localhost")),
-            tls = false,
-            port = env("AKASHIC_KURRENT_PORT", "22113").toInt(),
-        )
-        .client()
+    kurrentClient(
+        "kurrentdb://${env("AKASHIC_KURRENT_HOST", "localhost")}:" +
+            "${env("AKASHIC_KURRENT_PORT", "22113")}?tls=false")
 
 private fun jdbcUrl() = env("AKASHIC_DB_URL", "jdbc:postgresql://localhost:55432/akashic_test")
 

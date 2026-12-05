@@ -3,7 +3,6 @@ package codes.laurence.akashic.examples.bank
 import codes.laurence.akashic.backend.kurrent.BackendProviderKurrent
 import codes.laurence.akashic.backend.kurrent.CheckpointKurrent
 import codes.laurence.akashic.backend.kurrent.CheckpointKurrentSerializer
-import codes.laurence.akashic.backend.kurrent.KurrentConfig
 import codes.laurence.akashic.backend.postgres.BackendProviderPostgres
 import codes.laurence.akashic.backend.postgres.CheckpointStoreProviderPostgres
 import codes.laurence.akashic.backend.postgres.DBMigrationManagerEventSourcing
@@ -26,6 +25,7 @@ import codes.laurence.akashic.crypto.SubjectKeyStore
 import codes.laurence.akashic.crypto.SubjectKeyStoreInMemory
 import codes.laurence.akashic.crypto.SubjectVault
 import io.kurrent.dbclient.KurrentDBClient
+import io.kurrent.dbclient.KurrentDBConnectionString
 import io.r2dbc.pool.PoolingConnectionFactoryProvider
 import io.r2dbc.spi.ConnectionFactories
 import io.r2dbc.spi.ConnectionFactory
@@ -152,8 +152,14 @@ fun memoryVault(wrappingKey: ByteArray): SubjectVault =
 fun postgresGeneration(checkpoint: CheckpointLong?): String =
     "checkpoint:${checkpoint?.id ?: "beginning"}"
 
-fun kurrentClient(): KurrentDBClient =
-    KurrentConfig(hosts = listOf("kurrent.internal"), tls = true).client()
+/**
+ * The client takes KurrentDB's own connection string, which carries the nodes or the discovery
+ * name, the credentials, TLS, deadlines and keepalive. Keep it with the application's secrets.
+ */
+fun kurrentClient(
+    connectionString: String = "kurrentdb+discover://kurrent.internal:2113?tls=true"
+): KurrentDBClient =
+    KurrentDBClient.create(KurrentDBConnectionString.parseOrThrow(connectionString))
 
 fun kurrentBackend(client: KurrentDBClient, database: R2dbcDatabase): BackendProviderKurrent =
     BackendProviderKurrent(
