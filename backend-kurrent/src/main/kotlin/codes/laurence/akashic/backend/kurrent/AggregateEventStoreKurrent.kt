@@ -23,10 +23,9 @@ import java.util.concurrent.ExecutionException
 import kotlin.uuid.toJavaUuid
 import kotlin.uuid.toKotlinUuid
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.future.await
 
 class AggregateEventStoreKurrent<EVENT : Any, EVENT_PERSISTED : Any>(
     private val aggregateTypes: EventTypeNames.ForAggregate<EVENT>,
@@ -43,33 +42,31 @@ class AggregateEventStoreKurrent<EVENT : Any, EVENT_PERSISTED : Any>(
       "Prepared aggregate type ${preparedAppend.aggregateType} does not match ${aggregateTypes.aggregate}"
     }
     val committed = preparedAppend.toCommittedEvents()
-    return withContext(Dispatchers.IO) {
-      try {
-        client
-            .appendToStream(
-                streamId(preparedAppend.aggregateId),
-                AppendToStreamOptions.get()
-                    .streamState(preparedAppend.expectedVersion.toStreamState()),
-                *preparedAppend.events
-                    .map { eventData(preparedAppend.aggregateId, it) }
-                    .toTypedArray())
-            .get()
-        AppendResult.Committed(preparedAppend.versionBefore, preparedAppend.versionAfter, committed)
-      } catch (e: ExecutionException) {
-        retryExactAppendOnce(preparedAppend, committed)
-      } catch (e: CancellationException) {
-        // The client cancels a request's future when it is shut down or loses its channel. That is
-        // not this coroutine being cancelled, and the request may have reached the server.
-        currentCoroutineContext().ensureActive()
-        AppendResult.Failure.OutcomeUnknown(preparedAppend, e)
-      }
+    val first = submit(preparedAppend)
+    // A refused expected version is an answer, and the same append sent again would only be
+    // refused again. Anything else may have been written, so the same append is sent once more:
+    // KurrentDB recognises its event IDs and answers as it did, or would have, the first time.
+    val failure =
+        when (first) {
+          null -> null
+          is WrongExpectedVersionException -> first
+          else -> submit(preparedAppend)
+        }
+    return when (failure) {
+      null ->
+          AppendResult.Committed(
+              preparedAppend.versionBefore, preparedAppend.versionAfter, committed)
+      else -> mapAppendFailure(preparedAppend, failure)
     }
   }
 
-  private fun retryExactAppendOnce(
-      preparedAppend: PreparedAppend<EVENT>,
-      committed: List<CommittedEvent<EVENT>>,
-  ): AppendResult<EVENT> =
+  /**
+   * Sends the append and waits without holding a thread. Returns what it failed with, or null when
+   * it was written. A cancellation of the caller is thrown; the client cancelling its own request,
+   * as it does when it is shut down, is a failure like any other, since the request may have
+   * reached the server.
+   */
+  private suspend fun submit(preparedAppend: PreparedAppend<EVENT>): Throwable? =
       try {
         client
             .appendToStream(
@@ -79,37 +76,39 @@ class AggregateEventStoreKurrent<EVENT : Any, EVENT_PERSISTED : Any>(
                 *preparedAppend.events
                     .map { eventData(preparedAppend.aggregateId, it) }
                     .toTypedArray())
-            .get()
-        AppendResult.Committed(preparedAppend.versionBefore, preparedAppend.versionAfter, committed)
-      } catch (retry: ExecutionException) {
-        mapAppendFailure(preparedAppend, retry.cause ?: retry)
-      } catch (retry: CancellationException) {
-        AppendResult.Failure.OutcomeUnknown(preparedAppend, retry)
+            .await()
+        null
+      } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        e
+      } catch (e: Exception) {
+        (e as? ExecutionException)?.cause ?: e
       }
 
   override suspend fun readAggregateEvents(
       aggregateId: String,
       afterVersion: Long?,
       maxCount: Long?,
-  ): AggregateEventReadResult<EVENT> =
-      withContext(Dispatchers.IO) {
-        val options = ReadStreamOptions.get().apply { maxCount?.let { maxCount(it) } }
-        when (afterVersion) {
-          null -> options.fromStart()
-          else -> options.fromRevision(afterVersion + 1)
-        }
-        try {
-          AggregateEventReadResult.Found(
-              client.readStream(streamId(aggregateId), options).get().events.map { resolved ->
-                resolved.event.toCommittedEvent()
-              })
-        } catch (e: ExecutionException) {
-          when (val cause = e.cause ?: e) {
-            is StreamNotFoundException -> AggregateEventReadResult.NotFound
-            else -> throw cause
-          }
-        }
+  ): AggregateEventReadResult<EVENT> = run {
+    val options = ReadStreamOptions.get().apply { maxCount?.let { maxCount(it) } }
+    when (afterVersion) {
+      null -> options.fromStart()
+      else -> options.fromRevision(afterVersion + 1)
+    }
+    try {
+      AggregateEventReadResult.Found(
+          client.readStream(streamId(aggregateId), options).await().events.map { resolved ->
+            resolved.event.toCommittedEvent()
+          })
+    } catch (e: StreamNotFoundException) {
+      AggregateEventReadResult.NotFound
+    } catch (e: ExecutionException) {
+      when (val cause = e.cause ?: e) {
+        is StreamNotFoundException -> AggregateEventReadResult.NotFound
+        else -> throw cause
       }
+    }
+  }
 
   private suspend fun io.kurrent.dbclient.RecordedEvent.toCommittedEvent(): CommittedEvent<EVENT> {
     val metadata = decodeKurrentEventMetadata(userMetadata)
