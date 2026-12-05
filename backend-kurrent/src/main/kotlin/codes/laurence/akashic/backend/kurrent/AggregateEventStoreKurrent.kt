@@ -22,7 +22,10 @@ import io.kurrent.dbclient.WrongExpectedVersionException
 import java.util.concurrent.ExecutionException
 import kotlin.uuid.toJavaUuid
 import kotlin.uuid.toKotlinUuid
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class AggregateEventStoreKurrent<EVENT : Any, EVENT_PERSISTED : Any>(
@@ -54,6 +57,11 @@ class AggregateEventStoreKurrent<EVENT : Any, EVENT_PERSISTED : Any>(
         AppendResult.Committed(preparedAppend.versionBefore, preparedAppend.versionAfter, committed)
       } catch (e: ExecutionException) {
         retryExactAppendOnce(preparedAppend, committed)
+      } catch (e: CancellationException) {
+        // The client cancels a request's future when it is shut down or loses its channel. That is
+        // not this coroutine being cancelled, and the request may have reached the server.
+        currentCoroutineContext().ensureActive()
+        AppendResult.Failure.OutcomeUnknown(preparedAppend, e)
       }
     }
   }
@@ -75,6 +83,8 @@ class AggregateEventStoreKurrent<EVENT : Any, EVENT_PERSISTED : Any>(
         AppendResult.Committed(preparedAppend.versionBefore, preparedAppend.versionAfter, committed)
       } catch (retry: ExecutionException) {
         mapAppendFailure(preparedAppend, retry.cause ?: retry)
+      } catch (retry: CancellationException) {
+        AppendResult.Failure.OutcomeUnknown(preparedAppend, retry)
       }
 
   override suspend fun readAggregateEvents(

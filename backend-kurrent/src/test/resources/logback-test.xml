@@ -1,0 +1,12 @@
+<configuration>
+  <!-- Without this logback logs every driver frame at DEBUG, and a test that appends or reads thousands of
+       events writes a result file too large for the report to be read. -->
+  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} -- %msg%n</pattern>
+    </encoder>
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="STDOUT"/>
+  </root>
+</configuration>
