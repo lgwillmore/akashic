@@ -1,6 +1,7 @@
 package codes.laurence.akashic.backend.postgres
 
 import codes.laurence.akashic.core.backends.SubscriptionOwnershipProvider
+import codes.laurence.akashic.core.event.subscription.LeaseFence
 import codes.laurence.akashic.core.event.subscription.SubscriptionLease
 import codes.laurence.akashic.core.event.subscription.SubscriptionOwnership
 import codes.laurence.akashic.core.event.subscription.SubscriptionOwnershipLostException
@@ -11,14 +12,12 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.flow.firstOrNull
 import org.jetbrains.exposed.v1.core.*
+import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.datetime.timestamp
 import org.jetbrains.exposed.v1.r2dbc.R2dbcDatabase
-import org.jetbrains.exposed.v1.r2dbc.R2dbcTransaction
 import org.jetbrains.exposed.v1.r2dbc.deleteWhere
-import org.jetbrains.exposed.v1.r2dbc.insert
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
-import org.jetbrains.exposed.v1.r2dbc.update
 
 /** PostgreSQL leases providing one active runner per stable automatic subscriber ID. */
 class SubscriptionOwnershipPostgres(
@@ -39,6 +38,8 @@ class SubscriptionOwnershipPostgres(
   }
 
   private val leases = SubscriptionLeases(tableName)
+  private val tableName = tableName
+  private val leaseSeconds = leaseDuration.inWholeMilliseconds / 1000.0
 
   override fun subscriptionOwnership(): SubscriptionOwnership = this
 
@@ -50,43 +51,63 @@ class SubscriptionOwnershipPostgres(
     return PostgresSubscriptionLease(subscriptionId, leaseOwnerId)
   }
 
+  // Expiry is judged by the database's clock alone, in the statement that takes or renews the
+  // lease. Compared with each instance's own clock, an instance running ahead would take a lease
+  // that was still good.
   private suspend fun claim(subscriptionId: String, leaseOwnerId: String) {
-    run {
-      suspendTransaction(database) {
-        val now = Clock.System.now()
-        val existing = lockedLease(subscriptionId)
-        if (existing == null) {
-          leases.insert {
-            it[leases.subscriptionId] = subscriptionId
-            it[leases.ownerId] = leaseOwnerId
-            it[expiresAt] = now + leaseDuration
-          }
-          return@suspendTransaction
+    val claimed =
+        suspendTransaction(database) {
+          exec(
+                  """
+                  INSERT INTO $tableName (subscription_id, owner_id, expires_at)
+                  VALUES (?, ?, now() + make_interval(secs => ?))
+                  ON CONFLICT (subscription_id) DO UPDATE
+                    SET owner_id = EXCLUDED.owner_id, expires_at = EXCLUDED.expires_at
+                    WHERE $tableName.expires_at <= now()
+                       OR $tableName.owner_id = EXCLUDED.owner_id
+                  RETURNING owner_id
+                  """
+                      .trimIndent(),
+                  listOf(
+                      VarCharColumnType() to subscriptionId,
+                      VarCharColumnType() to leaseOwnerId,
+                      DoubleColumnType() to leaseSeconds),
+                  StatementType.SELECT) {
+                    it.get(0, String::class.java)
+                  }
+              ?.firstOrNull()
         }
-
-        val currentOwner = existing[leases.ownerId]
-        val expiry = existing[leases.expiresAt]
-        if (currentOwner != leaseOwnerId && expiry > now) {
-          throw SubscriptionOwnershipUnavailable(subscriptionId, currentOwner, expiry)
+    if (claimed != null) return
+    val held =
+        suspendTransaction(database) {
+          leases.selectAll().where { leases.subscriptionId eq subscriptionId }.firstOrNull()
         }
-        updateLease(subscriptionId, leaseOwnerId, now + leaseDuration)
-      }
-    }
+    throw SubscriptionOwnershipUnavailable(
+        subscriptionId,
+        held?.get(leases.ownerId) ?: "another owner",
+        held?.get(leases.expiresAt) ?: Clock.System.now())
   }
 
   private suspend fun renew(subscriptionId: String, leaseOwnerId: String) {
-    run {
-      suspendTransaction(database) {
-        val now = Clock.System.now()
-        val existing = lockedLease(subscriptionId)
-        val currentOwner = existing?.get(leases.ownerId)
-        val expiry = existing?.get(leases.expiresAt)
-        if (currentOwner != leaseOwnerId || expiry == null || expiry <= now) {
-          throw SubscriptionOwnershipLost(subscriptionId)
+    val renewed =
+        suspendTransaction(database) {
+          exec(
+                  """
+                  UPDATE $tableName SET expires_at = now() + make_interval(secs => ?)
+                  WHERE subscription_id = ? AND owner_id = ? AND expires_at > now()
+                  RETURNING owner_id
+                  """
+                      .trimIndent(),
+                  listOf(
+                      DoubleColumnType() to leaseSeconds,
+                      VarCharColumnType() to subscriptionId,
+                      VarCharColumnType() to leaseOwnerId),
+                  StatementType.SELECT) {
+                    it.get(0, String::class.java)
+                  }
+              ?.firstOrNull()
         }
-        updateLease(subscriptionId, leaseOwnerId, now + leaseDuration)
-      }
-    }
+    if (renewed == null) throw SubscriptionOwnershipLost(subscriptionId)
   }
 
   private suspend fun release(subscriptionId: String, leaseOwnerId: String) {
@@ -99,25 +120,13 @@ class SubscriptionOwnershipPostgres(
     }
   }
 
-  private suspend fun R2dbcTransaction.lockedLease(subscriptionId: String): ResultRow? =
-      leases.selectAll().where { leases.subscriptionId eq subscriptionId }.forUpdate().firstOrNull()
-
-  private suspend fun R2dbcTransaction.updateLease(
-      subscriptionId: String,
-      leaseOwnerId: String,
-      expiry: kotlin.time.Instant,
-  ) {
-    leases.update({ leases.subscriptionId eq subscriptionId }) {
-      it[leases.ownerId] = leaseOwnerId
-      it[expiresAt] = expiry
-    }
-  }
-
   private inner class PostgresSubscriptionLease(
       private val subscriptionId: String,
       private val leaseOwnerId: String,
   ) : SubscriptionLease {
     override val renewalInterval: Duration = this@SubscriptionOwnershipPostgres.renewalInterval
+
+    override val fence: LeaseFence = PostgresLeaseFence(tableName, subscriptionId, leaseOwnerId)
 
     override suspend fun renew() {
       this@SubscriptionOwnershipPostgres.renew(subscriptionId, leaseOwnerId)
@@ -140,7 +149,18 @@ class SubscriptionOwnershipUnavailable(
 class SubscriptionOwnershipLost(subscriptionId: String) :
     SubscriptionOwnershipLostException("Ownership of subscription $subscriptionId was lost")
 
-private class SubscriptionLeases(tableName: String) : Table(tableName) {
+/**
+ * The lease a checkpoint is saved under: [CheckpointStorePostgres] saves only while the lease's row
+ * in [tableName] still names [ownerId], and holds that row for the length of the save, so that a
+ * runner that has lost the subscription cannot write a checkpoint over its new owner's.
+ */
+internal data class PostgresLeaseFence(
+    val tableName: String,
+    val subscriptionId: String,
+    val ownerId: String,
+) : LeaseFence
+
+internal class SubscriptionLeases(tableName: String) : Table(tableName) {
   val subscriptionId = varchar("subscription_id", 200)
   val ownerId = varchar("owner_id", 100)
   val expiresAt = timestamp("expires_at")

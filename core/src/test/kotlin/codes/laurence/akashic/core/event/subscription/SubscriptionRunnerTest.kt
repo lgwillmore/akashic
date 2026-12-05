@@ -13,6 +13,7 @@ import codes.laurence.akashic.core.stubs.CounterEvent
 import codes.laurence.akashic.core.stubs.committed
 import codes.laurence.akashic.core.stubs.counterEventStartedFixture
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -295,6 +296,107 @@ class SubscriptionRunnerTest {
 
         assertThat(runner.isClosed).isTrue()
       }
+    }
+  }
+
+  @Test
+  fun `a renewal that never answers is a lease lost, and the runner gives it up and acquires again`() {
+    runBlocking {
+      val acquired = Channel<Unit>(Channel.UNLIMITED)
+      val released = Channel<Unit>(Channel.UNLIMITED)
+      val ownership = SubscriptionOwnership {
+        acquired.trySend(Unit)
+        object : SubscriptionLease {
+          override val renewalInterval = 20.milliseconds
+
+          override suspend fun renew() = awaitCancellation()
+
+          override suspend fun release() {
+            released.trySend(Unit)
+          }
+        }
+      }
+      val runner =
+          SubscriptionRunner(
+              ReplayingSource(batch(1)),
+              object : EventSubscriber<CounterEvent, CheckpointLong> {
+                override val checkpointing = CheckpointingPolicy.Auto("hung-renewal")
+
+                override suspend fun onEvents(
+                    events: SubscriptionBatch<CounterEvent, CheckpointLong>
+                ) {}
+              },
+              RecordingCheckpointStore(loaded = CheckpointLong(0)),
+              ownership,
+              reconnectDelay = 10.milliseconds)
+
+      runner.start()
+      try {
+        withTimeout(2_000) {
+          acquired.receive()
+          released.receive()
+          acquired.receive()
+        }
+      } finally {
+        runner.close()
+      }
+    }
+  }
+
+  @Test
+  fun `a checkpoint is saved under the lease's fence, and a refused save gives the lease up`() {
+    runBlocking {
+      val fence = object : LeaseFence {}
+      val fences = mutableListOf<LeaseFence?>()
+      val released = CompletableDeferred<Unit>()
+      val checkpointStore =
+          object : CheckpointStore<CheckpointLong> {
+            override suspend fun save(id: String, checkpoint: CheckpointLong) =
+                error("saved with no fence")
+
+            override suspend fun save(id: String, checkpoint: CheckpointLong, fence: LeaseFence?) {
+              fences += fence
+              throw SubscriptionOwnershipLostException("another runner owns $id")
+            }
+
+            override suspend fun load(id: String): CheckpointLong? = null
+
+            override suspend fun delete(id: String) {}
+          }
+      val ownership = SubscriptionOwnership {
+        object : SubscriptionLease {
+          override val renewalInterval = null
+          override val fence = fence
+
+          override suspend fun renew() {}
+
+          override suspend fun release() {
+            released.complete(Unit)
+          }
+        }
+      }
+      val runner =
+          SubscriptionRunner(
+              ReplayingSource(batch(1)),
+              object : EventSubscriber<CounterEvent, CheckpointLong> {
+                override val checkpointing = CheckpointingPolicy.Auto("fenced")
+
+                override suspend fun onEvents(
+                    events: SubscriptionBatch<CounterEvent, CheckpointLong>
+                ) {}
+              },
+              checkpointStore,
+              ownership,
+              reconnectDelay = 10.seconds)
+
+      runner.start()
+      try {
+        withTimeout(2_000) { released.await() }
+      } finally {
+        runner.close()
+      }
+
+      assertThat(fences).containsExactly(fence)
     }
   }
 
