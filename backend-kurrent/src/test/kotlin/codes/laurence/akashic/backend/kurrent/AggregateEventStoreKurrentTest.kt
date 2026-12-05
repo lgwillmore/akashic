@@ -84,13 +84,12 @@ class AggregateEventStoreKurrentTest {
               EventTypeNames.Global<CounterEvent>(aggregateTypes.events))
       try {
         val aggregateBatch =
-            withTimeout(10_000) { aggregateSource.subscribeToEvents().batches.receive() }
+            withTimeout(10_000) { aggregateSource.subscribeToEvents().receiveEvents() }
         val globalBatch =
             withTimeout(10_000) {
               globalSource
                   .subscribeToEvents(filter = EventFilter(aggregateIds = listOf(aggregateId)))
-                  .batches
-                  .receive()
+                  .receiveEvents()
             }
         assertThat(aggregateBatch.map { it.committedEvent.eventId })
             .containsExactly(prepared.events.single().eventId)
@@ -132,8 +131,8 @@ class AggregateEventStoreKurrentTest {
               streamPrefix = prefix)
       try {
         val aggregateBatch =
-            withTimeout(10_000) { aggregateSource.subscribeToEvents().batches.receive() }
-        val globalBatch = withTimeout(10_000) { globalSource.subscribeToEvents().batches.receive() }
+            withTimeout(10_000) { aggregateSource.subscribeToEvents().receiveEvents() }
+        val globalBatch = withTimeout(10_000) { globalSource.subscribeToEvents().receiveEvents() }
         assertThat(aggregateBatch.map { it.committedEvent.eventId })
             .containsExactly(prepared.events.single().eventId)
         assertThat(globalBatch.map { it.committedEvent.eventId })

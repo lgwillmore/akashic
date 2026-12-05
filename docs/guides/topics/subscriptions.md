@@ -78,6 +78,12 @@ The PostgreSQL backend provides leases in a table (`SubscriptionOwnershipPostgre
 `SingleInstanceSubscriptionOwnership`, which grants every request and is only correct with one instance. Manual
 subscribers take no lease, because the framework does not know their identity.
 
+A source delivers a `SourceBatch`: ordered events and, when the source read on past the last of them and found
+nothing more for the subscription, the position it read through. A batch may hold a position and no events. With
+automatic checkpointing the runner saves that position; a subscriber that keeps its own checkpoint is given it in
+`onReadThrough`, which does nothing unless overridden. Code that reads a subscription directly can take
+`subscription.receiveEvents()` for the next batch that holds events.
+
 `runner.ownershipState` reports whether the runner is waiting, owns the lease, or has lost it.
 
 ## Lifecycle hooks

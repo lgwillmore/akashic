@@ -37,6 +37,14 @@ interface EventSubscriber<EVENT, CHECKPOINT : Checkpoint> {
   suspend fun onEvents(events: SubscriptionBatch<EVENT, CHECKPOINT>)
 
   /**
+   * The source has read to [checkpoint] and found no event for this subscriber since the last it
+   * was given. With automatic checkpointing the runner saves it and there is nothing to do. A
+   * subscriber that keeps its own checkpoint may save it here, so that it does not start again from
+   * its last event and read everything since.
+   */
+  suspend fun onReadThrough(checkpoint: CHECKPOINT) {}
+
+  /**
    * Ends the session after delivery and owned work have stopped, before ownership release. Called
    * once for each invocation of [onStarted], even if it fails or is cancelled; cleanup runs in a
    * non-cancellable context.

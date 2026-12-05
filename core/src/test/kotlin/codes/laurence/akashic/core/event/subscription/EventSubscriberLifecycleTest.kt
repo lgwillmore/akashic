@@ -590,7 +590,7 @@ class EventSubscriberLifecycleTest {
   }
 
   private class Fixture {
-    val batches = Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>(10)
+    val batches = Channel<SourceBatch<CounterEvent, CheckpointLong>>(10)
     val status = MutableStateFlow<EventSubscriptionStatus>(EventSubscriptionStatus.CatchingUp)
     var sourceStatus: StateFlow<EventSubscriptionStatus> = status
     val acquired = CompletableDeferred<Unit>()
@@ -658,10 +658,14 @@ class EventSubscriberLifecycleTest {
     }
   }
 
-  private fun batch(checkpoint: Long): List<SubscriptionEvent<CounterEvent, CheckpointLong>> =
-      listOf(
+  private fun batch(checkpoint: Long): SourceBatch<CounterEvent, CheckpointLong> =
+      sourceBatchOfLifecycle(
           SubscriptionEvent(
               CheckpointLong(checkpoint),
               counterEventStartedFixture("counter")
                   .committed(aggregateId = "counter", version = checkpoint - 1)))
 }
+
+private fun sourceBatchOfLifecycle(
+    vararg events: SubscriptionEvent<CounterEvent, CheckpointLong>
+): SourceBatch<CounterEvent, CheckpointLong> = SourceBatch(events.toList())

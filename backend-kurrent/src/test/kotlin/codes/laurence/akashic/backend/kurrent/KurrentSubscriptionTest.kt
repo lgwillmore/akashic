@@ -2,6 +2,7 @@ package codes.laurence.akashic.backend.kurrent
 
 import assertk.assertThat
 import assertk.assertions.containsExactly
+import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotNull
 import assertk.assertions.isTrue
@@ -16,6 +17,7 @@ import codes.laurence.akashic.core.stubs.CounterEvent
 import codes.laurence.akashic.core.stubs.CounterEventDataP
 import codes.laurence.akashic.core.stubs.CounterEventSerializer
 import codes.laurence.akashic.core.stubs.CounterTypeNames
+import io.kurrent.dbclient.Checkpointer
 import io.kurrent.dbclient.KurrentDBClient
 import io.kurrent.dbclient.Position
 import io.kurrent.dbclient.RecordedEvent
@@ -65,7 +67,7 @@ internal class KurrentSubscriptionTest {
           lifecycle = lifecycle,
           client = client,
           codec = codec,
-          options = SubscribeToAllOptions.get(),
+          options = { SubscribeToAllOptions.get() },
           filter = EventFilter(),
           allowedEventTypes = CounterTypeNames.events.values.toSet(),
           effectiveOptions = SubscriptionOptions(),
@@ -79,11 +81,14 @@ internal class KurrentSubscriptionTest {
     withContext(Dispatchers.IO) { listener.captured.act() }
   }
 
-  private fun started(name: String): ResolvedEvent {
+  private fun started(
+      name: String,
+      type: String = CounterTypeNames.events.getValue(CounterEvent.Started::class),
+  ): ResolvedEvent {
     val at = ++position
     val recorded =
         mockk<RecordedEvent> {
-          every { eventType } returns CounterTypeNames.events.getValue(CounterEvent.Started::class)
+          every { eventType } returns type
           every { userMetadata } returns
               KurrentEventMetadata(
                       aggregateType = CounterTypeNames.aggregate,
@@ -161,6 +166,32 @@ internal class KurrentSubscriptionTest {
       }
       assertThat(delivered).containsExactly("first", "second", "good")
       assertThat(end.exceptionOrNull()).isNotNull()
+    }
+  }
+
+  @Test
+  fun `a position the server read through with nothing for the subscription is delivered as one`() {
+    runBlocking {
+      val subscription = subscribe()
+
+      server { (this as Checkpointer).onCheckpoint(server, Position(40, 40)) }
+
+      val batch = withTimeout(5.seconds) { subscription.batches.receive() }
+      assertThat(batch.events).isEmpty()
+      assertThat(batch.readThrough).isEqualTo(CheckpointKurrent(Position(40, 40)))
+    }
+  }
+
+  @Test
+  fun `events of a type the source was not given are read through, not left to be read again`() {
+    runBlocking {
+      val subscription = subscribe()
+
+      server { onEvent(server, started("another's", type = "NotOurs")) }
+
+      val batch = withTimeout(5.seconds) { subscription.batches.receive() }
+      assertThat(batch.events).isEmpty()
+      assertThat(batch.readThrough).isEqualTo(CheckpointKurrent(Position(1, 1)))
     }
   }
 

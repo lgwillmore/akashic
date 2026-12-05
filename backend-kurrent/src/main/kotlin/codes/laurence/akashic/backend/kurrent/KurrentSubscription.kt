@@ -8,10 +8,12 @@ import codes.laurence.akashic.core.event.store.CommittedEvent
 import codes.laurence.akashic.core.event.subscription.EventFilter
 import codes.laurence.akashic.core.event.subscription.EventSubscription
 import codes.laurence.akashic.core.event.subscription.EventSubscriptionStatus
+import codes.laurence.akashic.core.event.subscription.SourceBatch
 import codes.laurence.akashic.core.event.subscription.SubscriptionEvent
 import codes.laurence.akashic.core.event.subscription.SubscriptionOptions
 import codes.laurence.akashic.core.event.subscription.SubscriptionSourceLifecycle
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.kurrent.dbclient.Checkpointer
 import io.kurrent.dbclient.KurrentDBClient
 import io.kurrent.dbclient.Position
 import io.kurrent.dbclient.ResolvedEvent
@@ -19,6 +21,7 @@ import io.kurrent.dbclient.SubscribeToAllOptions
 import io.kurrent.dbclient.Subscription
 import io.kurrent.dbclient.SubscriptionListener
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import kotlin.uuid.toKotlinUuid
 import kotlinx.coroutines.CancellationException
@@ -37,7 +40,7 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
     lifecycle: SubscriptionSourceLifecycle,
     client: KurrentDBClient,
     codec: Codec<EVENT, EVENT_PERSISTED>,
-    options: SubscribeToAllOptions,
+    options: (Checkpointer) -> SubscribeToAllOptions,
     filter: EventFilter,
     allowedEventTypes: Set<String>,
     effectiveOptions: SubscriptionOptions,
@@ -57,7 +60,7 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
               try {
                 // Interruptible, so that closing the source does not wait on a server that is not
                 // answering.
-                runInterruptible { client.subscribeToAll(listener, options).get() }
+                runInterruptible { client.subscribeToAll(listener, options(listener)).get() }
               } catch (e: ExecutionException) {
                 throw e.cause ?: e
               }
@@ -79,14 +82,24 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
                 status.value = EventSubscriptionStatus.CatchingUp
                 continue
               }
+              is KurrentDelivery.ReadThrough -> {
+                send(SourceBatch(emptyList(), CheckpointKurrent(first.position)))
+                continue
+              }
               is KurrentDelivery.Event -> Unit
             }
             val resolvedEvents = ArrayList<ResolvedEvent>(effectiveOptions.maxBatchSize)
             resolvedEvents += first.event
             var turned: EventSubscriptionStatus? = null
+            // How far the server has read: the last event it sent, or further when it says so.
+            var readThrough = first.event.event.position
             while (resolvedEvents.size < effectiveOptions.maxBatchSize) {
               when (val next = incoming.tryReceive().getOrNull() ?: break) {
-                is KurrentDelivery.Event -> resolvedEvents += next.event
+                is KurrentDelivery.Event -> {
+                  resolvedEvents += next.event
+                  readThrough = next.event.event.position
+                }
+                is KurrentDelivery.ReadThrough -> readThrough = next.position
                 KurrentDelivery.CaughtUp -> turned = EventSubscriptionStatus.Live
                 KurrentDelivery.FellBehind -> turned = EventSubscriptionStatus.CatchingUp
               }
@@ -133,8 +146,16 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
                 break
               }
             }
-            if (converted.isNotEmpty()) send(converted)
-            undecodable?.let { throw it }
+            // An event that failed to decode is not read through; the ones before it are.
+            undecodable?.let {
+              if (converted.isNotEmpty()) send(SourceBatch(converted))
+              throw it
+            }
+            // Events passed over here, and the streams the server passed over itself, are read
+            // all the same, and the batch says so: a subscription that resumes after it does not
+            // read them again.
+            val passedOver = converted.lastOrNull()?.checkpoint?.position != readThrough
+            send(SourceBatch(converted, CheckpointKurrent(readThrough).takeIf { passedOver }))
             turned?.let { status.value = it }
           }
         } catch (e: CancellationException) {
@@ -158,19 +179,31 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
  * behind" would be overwritten by a "caught up" from before it that was still waiting to be read,
  * and the subscription would call itself live while it was behind.
  */
-private sealed interface KurrentDelivery {
+internal sealed interface KurrentDelivery {
   data class Event(val event: ResolvedEvent) : KurrentDelivery
 
   data object CaughtUp : KurrentDelivery
 
   data object FellBehind : KurrentDelivery
+
+  /** The server has read to [position] and passed over everything since the last event it sent. */
+  data class ReadThrough(val position: Position) : KurrentDelivery
 }
 
 private val logger = KotlinLogging.logger("KurrentSubscription")
 
-private class KurrentSubscriptionListener(
+internal class KurrentSubscriptionListener(
     private val incoming: Channel<KurrentDelivery>,
-) : SubscriptionListener() {
+) : SubscriptionListener(), Checkpointer {
+
+  override fun onCheckpoint(
+      subscription: Subscription?,
+      position: Position?
+  ): CompletableFuture<Void> {
+    if (position != null) deliver(subscription, KurrentDelivery.ReadThrough(position))
+    return CompletableFuture.completedFuture(null)
+  }
+
   private val logger = KotlinLogging.logger {}
 
   /**

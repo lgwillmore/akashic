@@ -247,6 +247,11 @@ subscriptions and checkpoints, or snapshots across the supported backends.
   a store that can check it (PostgreSQL, in the save's transaction) refuses a save once another
   runner owns the subscription. Lease expiry is judged by the database's clock, never an
   instance's.
+- A source delivers `SourceBatch`: events, and optionally `readThrough`, the position the source
+  read to past them with nothing more for the subscription; a batch may hold only that. The runner
+  checkpoints `batch.checkpoint`, calls `onEvents` only when there are events, and calls
+  `onReadThrough` for a manual subscriber. A source must never report a position past an event it
+  has not delivered. Kurrent reports them; PostgreSQL and in-memory do not need to.
 - Multi-instance applications must provide distributed `SubscriptionOwnership`; PostgreSQL uses
   renewable rows in `subscription_leases`. The single-instance implementation is only for
   applications that guarantee one runner per subscriber ID.

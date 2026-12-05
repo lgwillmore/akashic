@@ -72,6 +72,13 @@ An aggregate source subscribes to the streams of one aggregate type, and a globa
 An event whose type is not among the source's `EventTypeNames` is passed over, which is how a global source reads
 only the types it was given.
 
+Every Kurrent subscription is filtered on the server by stream prefix, so the server reads past events that are not
+the subscription's. It reports how far it has read, and the backend delivers that position in order with the events;
+events of a type the source was not given count as read the same way. A runner saves the position as the
+checkpoint, so a subscription whose own events are rare does not, after a restart, read again everything written
+since its last one. `KurrentSubscriptionConfig.readThroughInterval` sets how often the server reports, in windows of
+32 events passed over: the default of 32 is a checkpoint about every thousand.
+
 The server's "caught up" and "fell behind" are read in order with its events, so a subscription is `Live` only when
 the server last said so. When the server drops a subscription, what it had already sent is delivered and the
 subscription then ends with the server's reason, which a runner logs before it reconnects. An event that cannot be
