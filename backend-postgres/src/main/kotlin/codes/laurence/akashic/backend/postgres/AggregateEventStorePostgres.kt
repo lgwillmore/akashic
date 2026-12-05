@@ -35,6 +35,13 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
   companion object {
     private const val EVENT_VERSION_INDEX = "events_aggregate_version_idx"
     private const val EVENT_ID_INDEX = "events_event_id_idx"
+
+    /**
+     * The first key of the append lock, "akas" in ASCII. Advisory locks are shared by everything in
+     * a database, so the two-key form keeps these apart from an application's own, which by
+     * convention use the single-key form or another first key.
+     */
+    private const val APPEND_LOCK_NAMESPACE = 0x616B6173
   }
 
   private val logger = KotlinLogging.logger("EventStorePostgres.${aggregateTypes.aggregate}")
@@ -42,7 +49,7 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
   private val notifyChannel = tableConfig.notifyChannel
 
   // Appends to one table commit in id order, so a subscriber never passes an id still in flight.
-  private val appendLockKey = tableConfig.tableName.hashCode().toLong()
+  private val appendLockKey = tableConfig.tableName.hashCode()
 
   override suspend fun append(preparedAppend: PreparedAppend<EVENT>): AppendResult<EVENT> {
     validateAggregateAppend(preparedAppend)
@@ -54,7 +61,7 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
     val outcome: AppendOutcome<EVENT> =
         try {
           suspendTransaction(database) {
-            exec("SELECT pg_advisory_xact_lock($appendLockKey)")
+            exec("SELECT pg_advisory_xact_lock($APPEND_LOCK_NAMESPACE, $appendLockKey)")
             val currentVersion = currentVersion(aggregateId)
 
             when {
