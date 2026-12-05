@@ -23,6 +23,7 @@ import codes.laurence.akashic.core.stubs.CounterTypeNames
 import codes.laurence.akashic.core.stubs.appendAggregateEvents
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -188,6 +189,29 @@ class SnapshotMaintainerTest {
   }
 
   @Test
+  fun `a write that was cancelled leaves the event retryable`() {
+    runBlocking {
+      val eventStore =
+          AggregateEventStoreInMemory<CounterEvent, CounterEventDataP>(
+              CounterTypeNames, CounterEventSerializer)
+      val snapshots =
+          SnapshotStoreInMemory<CounterState, CounterState>(
+              CounterTypeNames.aggregate, CounterStateSchema)
+      val cancelledOnce =
+          FailOnceSnapshotStore(snapshots) { CancellationException("subscription stopped") }
+      val maintainer = maintainer(eventStore, cancelledOnce, SnapshotEveryNVersions(1))
+      val delivered = subscriptionEvent(2, appendEvents(eventStore).last())
+
+      assertThrows<CancellationException> { maintainer.onEvents(listOf(delivered).asBatch()) }
+      assertThat(snapshots.load(AGGREGATE_ID)).isNull()
+
+      maintainer.onEvents(listOf(delivered).asBatch())
+
+      assertThat(snapshots.load(AGGREGATE_ID)?.version).isEqualTo(2)
+    }
+  }
+
+  @Test
   fun `operator can rebuild verify and delete a snapshot`() {
     runBlocking {
       val eventStore =
@@ -329,6 +353,9 @@ class SnapshotMaintainerTest {
 
   private class FailOnceSnapshotStore(
       private val delegate: SnapshotStore<CounterState>,
+      private val failure: () -> Exception = {
+        IllegalStateException("snapshot store unavailable")
+      },
   ) : SnapshotStore<CounterState> {
     private var fail = true
 
@@ -338,7 +365,7 @@ class SnapshotMaintainerTest {
     ) {
       if (fail) {
         fail = false
-        error("snapshot store unavailable")
+        throw failure()
       }
       delegate.save(snapshot, retention)
     }

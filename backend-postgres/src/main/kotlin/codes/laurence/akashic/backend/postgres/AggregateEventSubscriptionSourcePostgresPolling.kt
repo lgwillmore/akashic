@@ -38,7 +38,6 @@ class AggregateEventSubscriptionSourcePostgresPolling<EVENT : Any, EVENT_PERSIST
           logger =
               KotlinLogging.logger(
                   "AggregateEventSubscriptionSourcePostgresPolling.${aggregateTypes.aggregate}"),
-          errorRetryInterval = subscriptionConfig.errorRetryInterval,
       )
   private val idle = PollingIdle(subscriptionConfig.pollInterval)
 

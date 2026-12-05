@@ -41,7 +41,6 @@ class GlobalEventSubscriptionSourcePostgresNotify<EVENT : Any, EVENT_PERSISTED :
           scope = null,
           lifecycle = lifecycle,
           logger = KotlinLogging.logger("GlobalEventSubscriptionSourcePostgresNotify"),
-          errorRetryInterval = subscriptionConfig.errorRetryInterval,
       )
   private val idle = NotifyIdle(listener.wakes(), subscriptionConfig.fallbackPollInterval)
 

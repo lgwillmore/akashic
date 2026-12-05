@@ -46,7 +46,6 @@ class AggregateEventSubscriptionSourcePostgresNotify<EVENT : Any, EVENT_PERSISTE
           logger =
               KotlinLogging.logger(
                   "AggregateEventSubscriptionSourcePostgresNotify.${aggregateTypes.aggregate}"),
-          errorRetryInterval = subscriptionConfig.errorRetryInterval,
       )
   private val idle =
       NotifyIdle(listener.wakes(aggregateTypes.aggregate), subscriptionConfig.fallbackPollInterval)

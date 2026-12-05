@@ -33,7 +33,6 @@ class GlobalEventSubscriptionSourcePostgresPolling<EVENT : Any, EVENT_PERSISTED 
           scope = null,
           lifecycle = lifecycle,
           logger = KotlinLogging.logger("GlobalEventSubscriptionSourcePostgresPolling"),
-          errorRetryInterval = subscriptionConfig.errorRetryInterval,
       )
   private val idle = PollingIdle(subscriptionConfig.pollInterval)
 

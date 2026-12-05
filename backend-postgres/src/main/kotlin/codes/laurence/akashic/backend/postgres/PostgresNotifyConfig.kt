@@ -13,11 +13,9 @@ import kotlin.time.Duration.Companion.seconds
  */
 data class PostgresNotifyConfig(
     val fallbackPollInterval: Duration = 1.seconds,
-    val errorRetryInterval: Duration = 5.seconds,
     val options: SubscriptionOptions = SubscriptionOptions(),
 ) {
   init {
     require(fallbackPollInterval.isPositive()) { "fallbackPollInterval must be positive" }
-    require(errorRetryInterval.isPositive()) { "errorRetryInterval must be positive" }
   }
 }

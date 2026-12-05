@@ -65,6 +65,9 @@ serialized. Each append also sends `NOTIFY` on the table's channel (`event_sourc
 A subscription reads the events table in row-ID order; the checkpoint is the row ID (`CheckpointLong`). Two
 implementations decide when to read again once everything committed has been delivered.
 
+A read that fails, the database being away or an event that cannot be decoded, ends the subscription with its
+cause. The source does not retry by itself: the runner reconnects after its `reconnectDelay`.
+
 ### Polling
 
 The default. Each subscription sleeps `pollInterval` between empty reads. Nothing to wire beyond the database, at the
@@ -77,7 +80,6 @@ cost of one small query per subscription per interval.
 | Setting | Default | Meaning |
 |---------|---------|---------|
 | `pollInterval` | 20 ms | Delay between polls when no events are waiting |
-| `errorRetryInterval` | 5 s | Delay after a failed read |
 | `options.maxBatchSize` | 200 | Largest batch handed to a subscriber |
 | `options.channelCapacity` | 1 | Batches buffered ahead of the subscriber |
 
@@ -101,7 +103,6 @@ runners and sources that depend on it.
 | Setting | Default | Meaning |
 |---------|---------|---------|
 | `fallbackPollInterval` | 1 s | Longest wait between reads should a notification be lost |
-| `errorRetryInterval` | 5 s | Delay after a failed read |
 | `options.maxBatchSize` | 200 | Largest batch handed to a subscriber |
 | `options.channelCapacity` | 1 | Batches buffered ahead of the subscriber |
 
