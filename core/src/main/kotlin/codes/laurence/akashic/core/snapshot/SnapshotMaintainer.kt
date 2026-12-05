@@ -56,6 +56,9 @@ class SnapshotMaintainer<
       try {
         update(event)
       } catch (e: CancellationException) {
+        // The state was cached before the snapshot was saved, and the save did not finish. Left
+        // cached, the event would be taken for one already handled when it is delivered again.
+        states.remove(event.aggregateId)
         throw e
       } catch (e: Exception) {
         states.remove(event.aggregateId)
