@@ -153,6 +153,123 @@ class SubscriptionRunnerTest {
   }
 
   @Test
+  fun `a manual subscriber is resubscribed after the last batch it handled, not from where it began`() {
+    runBlocking {
+      val starts = mutableListOf<SubscriptionStart<CheckpointLong>>()
+      // Serves the batches after wherever it is started from, one event each, up to the third.
+      val source =
+          object : EventSubscriptionSource<CounterEvent, CheckpointLong> {
+            override val isClosed = false
+
+            override fun subscribeToEvents(
+                start: SubscriptionStart<CheckpointLong>,
+                filter: EventFilter,
+                options: SubscriptionOptions?,
+            ): EventSubscription<CounterEvent, CheckpointLong> {
+              starts += start
+              val after = (start as SubscriptionStart.AfterCheckpoint).checkpoint.id
+              val batches = Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>(3)
+              for (id in (after + 1)..3) batches.trySend(batch(id)).getOrThrow()
+              return EventSubscription(
+                  batches, MutableStateFlow(EventSubscriptionStatus.CatchingUp))
+            }
+
+            override suspend fun close() {}
+          }
+      val handled = mutableListOf<Long>()
+      val preceding = mutableListOf<CheckpointLong?>()
+      val third = CompletableDeferred<Unit>()
+      var failed = false
+      val subscriber =
+          object : EventSubscriber<CounterEvent, CheckpointLong> {
+            override val checkpointing = CheckpointingPolicy.Manual(CheckpointLong(0))
+
+            override suspend fun onEvents(events: SubscriptionBatch<CounterEvent, CheckpointLong>) {
+              val id = events.last().checkpoint.id
+              if (id == 2L && !failed) {
+                failed = true
+                error("handling failed")
+              }
+              handled += id
+              preceding += events.precedingCheckpoint
+              if (id == 3L) third.complete(Unit)
+            }
+          }
+      val runner =
+          SubscriptionRunner(
+              source,
+              subscriber,
+              RecordingCheckpointStore(),
+              SingleInstanceSubscriptionOwnership,
+              reconnectDelay = 10.milliseconds)
+
+      runner.start()
+      try {
+        withTimeout(2_000) { third.await() }
+      } finally {
+        runner.close()
+      }
+
+      assertThat(starts)
+          .containsExactly(
+              SubscriptionStart.AfterCheckpoint(CheckpointLong(0)),
+              SubscriptionStart.AfterCheckpoint(CheckpointLong(1)))
+      assertThat(handled).containsExactly(1L, 2L, 3L)
+      assertThat(preceding).containsExactly(CheckpointLong(0), CheckpointLong(1), CheckpointLong(2))
+    }
+  }
+
+  @Test
+  fun `a manual subscriber stopped and started again carries on after the last batch it handled`() {
+    runBlocking {
+      val starts = mutableListOf<SubscriptionStart<CheckpointLong>>()
+      val source =
+          object : EventSubscriptionSource<CounterEvent, CheckpointLong> {
+            override val isClosed = false
+
+            override fun subscribeToEvents(
+                start: SubscriptionStart<CheckpointLong>,
+                filter: EventFilter,
+                options: SubscriptionOptions?,
+            ): EventSubscription<CounterEvent, CheckpointLong> {
+              starts += start
+              val after = (start as SubscriptionStart.AfterCheckpoint).checkpoint.id
+              val batches = Channel<List<SubscriptionEvent<CounterEvent, CheckpointLong>>>(1)
+              if (after == 0L) batches.trySend(batch(1)).getOrThrow()
+              return EventSubscription(
+                  batches, MutableStateFlow(EventSubscriptionStatus.CatchingUp))
+            }
+
+            override suspend fun close() {}
+          }
+      val first = CompletableDeferred<Unit>()
+      val subscriber =
+          object : EventSubscriber<CounterEvent, CheckpointLong> {
+            override val checkpointing = CheckpointingPolicy.Manual(CheckpointLong(0))
+
+            override suspend fun onEvents(events: SubscriptionBatch<CounterEvent, CheckpointLong>) {
+              first.complete(Unit)
+            }
+          }
+      val runner =
+          SubscriptionRunner(
+              source, subscriber, RecordingCheckpointStore(), SingleInstanceSubscriptionOwnership)
+
+      runner.start()
+      withTimeout(2_000) { first.await() }
+      runner.stop()
+      runner.start()
+      withTimeout(2_000) { while (starts.size < 2) delay(5) }
+      runner.close()
+
+      assertThat(starts)
+          .containsExactly(
+              SubscriptionStart.AfterCheckpoint(CheckpointLong(0)),
+              SubscriptionStart.AfterCheckpoint(CheckpointLong(1)))
+    }
+  }
+
+  @Test
   fun `a cancellation that is not the runner's own reconnects instead of ending it`() {
     runBlocking {
       val source = ReplayingSource(batch(1))

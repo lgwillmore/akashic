@@ -55,6 +55,13 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
           })
   private var context: SubscriptionContext? = null
 
+  /**
+   * The checkpoint of the last batch the subscriber handled, kept across connections and across
+   * [stop] and [start]. A manual subscriber is resubscribed after it: its policy holds only where
+   * it began, and going back there would deliver again everything it has handled since.
+   */
+  @Volatile private var handled: CHECKPOINT? = null
+
   val state: StateFlow<SubscriptionRunnerState> = mutableState.asStateFlow()
   val ownershipState: StateFlow<SubscriptionOwnershipState> = mutableOwnershipState.asStateFlow()
 
@@ -140,6 +147,8 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
 
     while (currentCoroutineContext().isActive) {
       try {
+        // A connection that failed returned nothing, and has still handled what it handled.
+        handled?.let { checkpoint = it }
         checkpoint = runConnection(checkpoint)
         logger.debug {
           "Event stream for ${subscriber::class.simpleName} ended; reconnecting if still active"
@@ -360,13 +369,15 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
           checkpointStore.save(checkpointingPolicy.subscriberId, nextCheckpoint)
       is CheckpointingPolicy.Manual<CHECKPOINT> -> Unit
     }
+    handled = nextCheckpoint
     return nextCheckpoint
   }
 
   private fun initialCheckpoint(): CHECKPOINT? =
       when (val checkpointingPolicy = subscriber.checkpointing) {
         is CheckpointingPolicy.Auto -> null
-        is CheckpointingPolicy.Manual<CHECKPOINT> -> checkpointingPolicy.initialCheckpoint
+        is CheckpointingPolicy.Manual<CHECKPOINT> ->
+            handled ?: checkpointingPolicy.initialCheckpoint
       }
 
   private suspend fun loadConnectionCheckpoint(currentCheckpoint: CHECKPOINT?): CHECKPOINT? =

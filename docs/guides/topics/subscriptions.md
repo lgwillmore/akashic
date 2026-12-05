@@ -51,7 +51,8 @@ change it only when you want to replay from the beginning.
 
 `CheckpointingPolicy.Manual(initialCheckpoint)` leaves the checkpoint to you. Use it when the subscriber writes to a
 transactional store and can save its rows and its position in one transaction, which makes the work effectively
-exactly once:
+exactly once. `initialCheckpoint` is only where a new runner begins: after a failed batch, and after `stop` and
+`start`, the runner resubscribes after the last batch the subscriber handled.
 
 ```kotlin
 ```
