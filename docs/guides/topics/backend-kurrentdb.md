@@ -62,11 +62,20 @@ revision. There is no read before the write and no auxiliary stream or index. Ku
 resubmitting a prepared append is safe.
 
 If the call fails ambiguously, the backend resubmits the same append once. If the outcome is still unclear, `handle`
-returns `OutcomeUnknown` with the prepared append; see [](command-results.md).
+returns `OutcomeUnknown` with the prepared append; see [](command-results.md). A request the client itself cancels,
+as it does when it is shut down, is `OutcomeUnknown` too, and not a cancellation of the caller.
 
 ## Subscriptions
 
 An aggregate source subscribes to the streams of one aggregate type, and a global source to every Akashic stream.
+An event whose type is not among the source's `EventTypeNames` is passed over, which is how a global source reads
+only the types it was given.
+
+The server's "caught up" and "fell behind" are read in order with its events, so a subscription is `Live` only when
+the server last said so. When the server drops a subscription, what it had already sent is delivered and the
+subscription then ends with the server's reason, which a runner logs before it reconnects. An event that cannot be
+decoded ends it the same way, after the events before it.
+
 `KurrentSubscriptionConfig` carries the shared `SubscriptionOptions` for batch size and buffering. Build idempotency
 generations from the position:
 

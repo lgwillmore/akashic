@@ -25,10 +25,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.channels.produce
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
@@ -45,7 +47,7 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
   val status = MutableStateFlow<EventSubscriptionStatus>(EventSubscriptionStatus.Initialising)
   lifecycle.track(status)
   val incoming = Channel<KurrentDelivery>(effectiveOptions.maxBatchSize)
-  val listener = KurrentSubscriptionListener(incoming, status)
+  val listener = KurrentSubscriptionListener(incoming)
 
   val batches =
       lifecycle.scope.produce(capacity = effectiveOptions.channelCapacity) {
@@ -53,67 +55,93 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
         try {
           val activeSubscription =
               try {
-                client.subscribeToAll(listener, options).get()
+                // Interruptible, so that closing the source does not wait on a server that is not
+                // answering.
+                runInterruptible { client.subscribeToAll(listener, options).get() }
               } catch (e: ExecutionException) {
                 throw e.cause ?: e
               }
           subscription = activeSubscription
           invokeOnClose { activeSubscription.stop() }
-
+          // Open and reading; the server says when it has caught up, among what it sends.
+          status.value = EventSubscriptionStatus.CatchingUp
           while (!isClosedForSend) {
-            val first = incoming.receiveCatching().getOrNull() ?: break
-            if (first is KurrentDelivery.CaughtUp) {
-              status.value = EventSubscriptionStatus.Live
-              continue
+            val received = incoming.receiveCatching()
+            // The server's reason for dropping the subscription ends it, after what it had sent.
+            received.exceptionOrNull()?.let { throw it }
+            val first = received.getOrNull() ?: break
+            when (first) {
+              KurrentDelivery.CaughtUp -> {
+                status.value = EventSubscriptionStatus.Live
+                continue
+              }
+              KurrentDelivery.FellBehind -> {
+                status.value = EventSubscriptionStatus.CatchingUp
+                continue
+              }
+              is KurrentDelivery.Event -> Unit
             }
             val resolvedEvents = ArrayList<ResolvedEvent>(effectiveOptions.maxBatchSize)
-            resolvedEvents += (first as KurrentDelivery.Event).event
-            var caughtUp = false
+            resolvedEvents += first.event
+            var turned: EventSubscriptionStatus? = null
             while (resolvedEvents.size < effectiveOptions.maxBatchSize) {
-              val next = incoming.tryReceive().getOrNull() ?: break
-              if (next is KurrentDelivery.CaughtUp) {
-                caughtUp = true
+              when (val next = incoming.tryReceive().getOrNull() ?: break) {
+                is KurrentDelivery.Event -> resolvedEvents += next.event
+                KurrentDelivery.CaughtUp -> turned = EventSubscriptionStatus.Live
+                KurrentDelivery.FellBehind -> turned = EventSubscriptionStatus.CatchingUp
+              }
+              if (turned != null) break
+            }
+            // An event that cannot be decoded is never passed over, so the events before it are
+            // sent and the failure then ends the subscription.
+            val converted =
+                ArrayList<SubscriptionEvent<EVENT, CheckpointKurrent>>(resolvedEvents.size)
+            var undecodable: Exception? = null
+            for (resolved in resolvedEvents) {
+              val recorded = resolved.event
+              if (recorded.eventType !in allowedEventTypes) continue
+              if (filter.eventTypes?.contains(recorded.eventType) == false) continue
+              try {
+                val metadata = decodeKurrentEventMetadata(recorded.userMetadata)
+                if (filter.aggregateIds?.contains(metadata.aggregateId) == false) continue
+                converted +=
+                    SubscriptionEvent(
+                        checkpoint = CheckpointKurrent(recorded.position),
+                        committedEvent =
+                            CommittedEvent(
+                                eventId = recorded.eventId.toKotlinUuid(),
+                                aggregateType = aggregateType(resolved),
+                                aggregateId = metadata.aggregateId,
+                                version = recorded.revision,
+                                commandId = CommandId(metadata.commandId),
+                                correlationId = metadata.correlationId?.let(::CorrelationId),
+                                causedBy =
+                                    metadata.causedBy?.let {
+                                      EventReference(
+                                          aggregateType = it.aggregateType,
+                                          aggregateId = it.aggregateId,
+                                          eventId = it.eventId,
+                                      )
+                                    },
+                                occurredAt = metadata.occurredAt,
+                                preparedAt = metadata.preparedAt,
+                                event = codec.decode(recorded.eventData)))
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                undecodable = e
                 break
               }
-              resolvedEvents += (next as KurrentDelivery.Event).event
             }
-
-            val converted =
-                resolvedEvents.mapNotNull { resolved ->
-                  val recorded = resolved.event
-                  if (recorded.eventType !in allowedEventTypes) return@mapNotNull null
-                  if (filter.eventTypes?.contains(recorded.eventType) == false) {
-                    return@mapNotNull null
-                  }
-                  val metadata = decodeKurrentEventMetadata(recorded.userMetadata)
-                  if (filter.aggregateIds?.contains(metadata.aggregateId) == false) {
-                    return@mapNotNull null
-                  }
-                  SubscriptionEvent(
-                      checkpoint = CheckpointKurrent(recorded.position),
-                      committedEvent =
-                          CommittedEvent(
-                              eventId = recorded.eventId.toKotlinUuid(),
-                              aggregateType = aggregateType(resolved),
-                              aggregateId = metadata.aggregateId,
-                              version = recorded.revision,
-                              commandId = CommandId(metadata.commandId),
-                              correlationId = metadata.correlationId?.let(::CorrelationId),
-                              causedBy =
-                                  metadata.causedBy?.let {
-                                    EventReference(
-                                        aggregateType = it.aggregateType,
-                                        aggregateId = it.aggregateId,
-                                        eventId = it.eventId,
-                                    )
-                                  },
-                              occurredAt = metadata.occurredAt,
-                              preparedAt = metadata.preparedAt,
-                              event = codec.decode(recorded.eventData)))
-                }
             if (converted.isNotEmpty()) send(converted)
-            if (caughtUp) status.value = EventSubscriptionStatus.Live
+            undecodable?.let { throw it }
+            turned?.let { status.value = it }
           }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          logger.error(e) { "Kurrent subscription ended on a failure" }
+          throw e
         } finally {
           subscription?.stop()
           incoming.close()
@@ -124,35 +152,53 @@ internal fun <EVENT : Any, EVENT_PERSISTED : Any> kurrentSubscription(
   return EventSubscription(batches, status.asStateFlow(), awaitTermination = (batches as Job)::join)
 }
 
+/**
+ * What the server's callbacks hand the reader, in the order the server made them. Catching up and
+ * falling behind travel with the events and not around them: set straight onto the status, a "fell
+ * behind" would be overwritten by a "caught up" from before it that was still waiting to be read,
+ * and the subscription would call itself live while it was behind.
+ */
 private sealed interface KurrentDelivery {
   data class Event(val event: ResolvedEvent) : KurrentDelivery
 
   data object CaughtUp : KurrentDelivery
+
+  data object FellBehind : KurrentDelivery
 }
+
+private val logger = KotlinLogging.logger("KurrentSubscription")
 
 private class KurrentSubscriptionListener(
     private val incoming: Channel<KurrentDelivery>,
-    private val status: MutableStateFlow<EventSubscriptionStatus>,
 ) : SubscriptionListener() {
   private val logger = KotlinLogging.logger {}
 
-  override fun onEvent(subscription: Subscription?, event: ResolvedEvent?) {
-    if (event == null) return
+  /**
+   * Blocks the client's thread until the reader has room, which is the back pressure. Once the
+   * reader has gone, by cancellation or by ending, the server's side is stopped and nothing is
+   * thrown back into the client.
+   */
+  private fun deliver(subscription: Subscription?, delivery: KurrentDelivery) {
     try {
-      runBlocking { incoming.send(KurrentDelivery.Event(event)) }
+      runBlocking { incoming.send(delivery) }
     } catch (_: CancellationException) {
+      subscription?.stop()
+    } catch (_: ClosedSendChannelException) {
       subscription?.stop()
     }
   }
 
+  override fun onEvent(subscription: Subscription?, event: ResolvedEvent?) {
+    if (event != null) deliver(subscription, KurrentDelivery.Event(event))
+  }
+
   override fun onCancelled(subscription: Subscription?, exception: Throwable?) {
-    status.value = EventSubscriptionStatus.Disconnected
+    // The reader sets Disconnected when it ends, after delivering what was sent before this.
     incoming.close(exception)
   }
 
   override fun onConfirmation(subscription: Subscription?) {
     logger.debug { "Kurrent subscription confirmed: ${subscription?.subscriptionId}" }
-    status.value = EventSubscriptionStatus.CatchingUp
   }
 
   override fun onCaughtUp(
@@ -160,20 +206,12 @@ private class KurrentSubscriptionListener(
       caughtUpAt: Instant?,
       streamRevision: Long?,
       position: Position?
-  ) {
-    try {
-      runBlocking { incoming.send(KurrentDelivery.CaughtUp) }
-    } catch (_: CancellationException) {
-      subscription?.stop()
-    }
-  }
+  ) = deliver(subscription, KurrentDelivery.CaughtUp)
 
   override fun onFellBehind(
       subscription: Subscription?,
       fellBehindAt: Instant?,
       streamRevision: Long?,
       position: Position?
-  ) {
-    status.value = EventSubscriptionStatus.CatchingUp
-  }
+  ) = deliver(subscription, KurrentDelivery.FellBehind)
 }
