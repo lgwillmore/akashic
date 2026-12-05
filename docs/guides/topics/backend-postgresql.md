@@ -55,7 +55,8 @@ aggregate type, aggregate ID and version enforces optimistic concurrency, and a 
 exact resubmission detectable. There is no separate receipt table.
 
 Appends take a transaction-scoped advisory lock per events table. Row IDs therefore commit in order, and a
-subscriber can never pass an ID that is still uncommitted. The cost is that appends to one events table are
+subscriber can never pass an ID that is still uncommitted. The lock is the two-key form with a first key of
+akashic's own (`0x616B6173`), so it shares no key with an advisory lock the application takes itself. The cost is that appends to one events table are
 serialized. Each append also sends `NOTIFY` on the table's channel (`event_sourcing_events` by default, set by
 `EventTableConfig.notifyChannel`) with the aggregate type as payload, delivered when the transaction commits.
 

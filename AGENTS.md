@@ -137,8 +137,9 @@ subscriptions and checkpoints, or snapshots across the supported backends.
   by SQL state and known constraint name, never exception message text.
 - Keep stream version and global subscription checkpoint distinct. Stream version orders one
   aggregate; the database event row ID is the current global checkpoint.
-- Appends to one events table take a transaction-scoped advisory lock, so row IDs commit in order
-  and a subscriber never passes an ID still in flight. This serializes appends per table;
+- Appends to one events table take a transaction-scoped advisory lock, in a namespace of akashic's
+  own, so row IDs commit in order and a subscriber never passes an ID still in flight
+  (`AppendOrderUnderConcurrencyTest`). This serializes appends per table;
   transaction-ID visibility is the path if append throughput ever needs more. Each append also
   `pg_notify`s the table's channel (`EventTableConfig.notifyChannel`, null to disable) with the
   aggregate type as payload.
