@@ -12,6 +12,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import io.r2dbc.postgresql.api.PostgresqlException
 import io.r2dbc.spi.R2dbcException
 import java.sql.SQLException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
@@ -305,19 +306,42 @@ private fun Throwable.constraintName(): String? =
       it.errorDetails.constraintName.orElse(null)
     }
 
+/**
+ * What a failed append says of its events, or null when it says nothing an append result can carry
+ * and the failure is to be thrown as it is.
+ *
+ * Once the transaction body has run, the commit was at least asked for, and Exposed runs a failed
+ * transaction again: a commit that stood with its acknowledgement lost can be followed by attempts
+ * that fail some other way, the server starting up or the pool exhausted. So after the body has
+ * run, only a failure that says the transaction was rolled back is "not committed". A failure of
+ * the connection, the server or its resources, or one with no SQL state at all, leaves the outcome
+ * unknown. A failure of the data or the statement (class 22, 23, 42 and the like) is a defect, and
+ * a cancellation is the caller's own: both are thrown.
+ */
 internal fun <EVENT> Throwable.classifyAppendFailure(
     transactionBodyCompleted: Boolean,
     preparedAppend: PreparedAppend<EVENT>,
 ): AppendResult<EVENT>? {
-  val sqlState = findSqlState() ?: return null
+  if (this is CancellationException) return null
+  val sqlState = findSqlState()
   return when {
-    (sqlState == "40003" || sqlState.startsWith("08")) && transactionBodyCompleted ->
+    transactionBodyCompleted &&
+        (sqlState == null ||
+            sqlState == "40003" ||
+            OUTCOME_UNKNOWN_CLASSES.any { sqlState.startsWith(it) }) ->
         AppendResult.Failure.OutcomeUnknown(preparedAppend, this)
+    sqlState == null -> null
     sqlState.startsWith("08") -> AppendResult.Failure.NotCommitted(this)
     sqlState.startsWith("40") -> AppendResult.Failure.NotCommitted(this)
     else -> null
   }
 }
+
+/**
+ * SQL state classes that say the server or the way to it failed, not the statement: connection
+ * exception, insufficient resources, operator intervention, system error and internal error.
+ */
+private val OUTCOME_UNKNOWN_CLASSES = listOf("08", "53", "57", "58", "XX")
 
 private fun Throwable.findSqlState(): String? =
     causeChain().firstNotNullOfOrNull {

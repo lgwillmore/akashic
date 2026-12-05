@@ -73,4 +73,40 @@ class AppendFailureClassificationTest {
     assertThat(cause.classifyAppendFailure(transactionBodyCompleted = true, prepared))
         .isEqualTo(null)
   }
+
+  @Test
+  fun `a server or resource failure once the transaction body has run has unknown outcome`() {
+    // A commit whose acknowledgement was lost is retried, and the retry can fail with the server
+    // starting up, shutting down or out of connections. The first commit may still stand.
+    for (state in listOf("57P03", "57P01", "53300", "58030", "XX000")) {
+      val cause = SQLException("server failure", state)
+
+      assertThat(cause.classifyAppendFailure(transactionBodyCompleted = true, prepared), state)
+          .isEqualTo(AppendResult.Failure.OutcomeUnknown(prepared, cause))
+    }
+  }
+
+  @Test
+  fun `a failure with no SQL state once the transaction body has run has unknown outcome`() {
+    val cause = IllegalStateException("timed out acquiring a connection")
+
+    assertThat(cause.classifyAppendFailure(transactionBodyCompleted = true, prepared))
+        .isEqualTo(AppendResult.Failure.OutcomeUnknown(prepared, cause))
+  }
+
+  @Test
+  fun `a server failure before the transaction body has run remains unexpected`() {
+    val cause = SQLException("starting up", "57P03")
+
+    assertThat(cause.classifyAppendFailure(transactionBodyCompleted = false, prepared))
+        .isEqualTo(null)
+  }
+
+  @Test
+  fun `a cancellation is never an append outcome`() {
+    val cause = kotlinx.coroutines.CancellationException("caller gone")
+
+    assertThat(cause.classifyAppendFailure(transactionBodyCompleted = true, prepared))
+        .isEqualTo(null)
+  }
 }
