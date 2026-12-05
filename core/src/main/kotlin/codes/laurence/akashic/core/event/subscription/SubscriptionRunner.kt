@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -94,8 +95,9 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
             try {
               runProcessor(initialCheckpoint)
             } finally {
-              if (!isClosed) {
-                mutableState.value = SubscriptionRunnerState.Stopped
+              // In one step: a close between a check and a write here would be undone by the write.
+              mutableState.update {
+                if (it == SubscriptionRunnerState.Closed) it else SubscriptionRunnerState.Stopped
               }
             }
           }

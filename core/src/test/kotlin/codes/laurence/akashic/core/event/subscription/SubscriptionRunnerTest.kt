@@ -15,6 +15,7 @@ import codes.laurence.akashic.core.stubs.counterEventStartedFixture
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
@@ -266,6 +268,33 @@ class SubscriptionRunnerTest {
           .containsExactly(
               SubscriptionStart.AfterCheckpoint(CheckpointLong(0)),
               SubscriptionStart.AfterCheckpoint(CheckpointLong(1)))
+    }
+  }
+
+  @Test
+  fun `a runner closed while it is being stopped stays closed`() {
+    runBlocking(Dispatchers.Default) {
+      repeat(300) {
+        val runner =
+            SubscriptionRunner(
+                ReplayingSource(batch(1)),
+                object : EventSubscriber<CounterEvent, CheckpointLong> {
+                  override val checkpointing = CheckpointingPolicy.Manual(CheckpointLong(0))
+
+                  override suspend fun onEvents(
+                      events: SubscriptionBatch<CounterEvent, CheckpointLong>
+                  ) {}
+                },
+                RecordingCheckpointStore(),
+                SingleInstanceSubscriptionOwnership)
+        runner.start()
+        val stopping = launch { runner.stop() }
+        val closing = launch { runner.close() }
+        stopping.join()
+        closing.join()
+
+        assertThat(runner.isClosed).isTrue()
+      }
     }
   }
 
