@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -24,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.reactive.awaitSingle
+import kotlinx.coroutines.withContext
 
 /**
  * One `LISTEN` connection shared by every notify-driven subscription source in a process.
@@ -111,7 +113,9 @@ class PostgresNotifyListener(
         notification.parameter?.let { payload -> byPayload[payload]?.update { it + 1 } }
       }
     } finally {
-      connection.close().awaitFirstOrNull()
+      // Closed though this coroutine is being cancelled, or the connection and its slot in the pool
+      // are left behind; and a close that fails does not hide why listening ended.
+      withContext(NonCancellable) { runCatching { connection.close().awaitFirstOrNull() } }
     }
   }
 

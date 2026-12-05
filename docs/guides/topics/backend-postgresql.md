@@ -115,6 +115,17 @@ Setting `EventTableConfig.notifyChannel` to null stops appends notifying. Pollin
 is renewed every 10 by default. If an instance stops without releasing its lease, another takes over when it
 expires, so `leaseDuration` is the longest a subscriber sits idle after a crash.
 
+Expiry is judged by the database's clock alone, so instances whose clocks differ agree on when a lease ends. A renewal
+that does not answer within the renewal interval counts as a lease lost. A checkpoint is saved under its lease: in the
+same transaction `CheckpointStorePostgres` reads and holds the lease's row, and refuses the save when another runner
+has taken the subscription. A runner that stalled past its lease, or whose renewal hung, therefore cannot move the
+checkpoint back under the new owner. This needs the checkpoints and the leases in one database, which
+`BackendProviderPostgres` gives. What the subscriber itself did before its save was refused is not undone: delivery
+stays at least once.
+
+The `LISTEN` connection has no keepalive of its own. Set the driver's TCP keepalive on the connection factory
+(`tcpKeepAlive`), or a connection that dies silently leaves subscriptions on the fallback poll until it is noticed.
+
 ## Custom table names
 
 `EventTableConfig`, `SnapshotTableConfig` and `CheckpointTableConfig` rename tables and columns when you manage the

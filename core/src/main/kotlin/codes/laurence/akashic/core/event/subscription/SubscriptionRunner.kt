@@ -31,6 +31,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs an [EventSubscriber], managing reconnection, lifecycle, and optional checkpoint persistence.
@@ -94,6 +95,14 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
           scope.launch(start = CoroutineStart.LAZY) {
             try {
               runProcessor(initialCheckpoint)
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Throwable) {
+              // An Error is not retried, and it ends this runner: said here, or nothing says it.
+              logger.error(e) {
+                "Processor for ${subscriber::class.simpleName} ended on an error and will not reconnect"
+              }
+              throw e
             } finally {
               // In one step: a close between a check and a write here would be undone by the write.
               mutableState.update {
@@ -188,7 +197,7 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
           val checkpoint = loadConnectionCheckpoint(initialCheckpoint)
           started = true
           subscriber.onStarted(checkpoint, ownedScope)
-          runDelivery(checkpoint)
+          runDelivery(checkpoint, lease?.fence)
         } finally {
           withContext(NonCancellable) {
             ownedJob.cancelAndJoin()
@@ -202,7 +211,10 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
     }
   }
 
-  private suspend fun runDelivery(initialCheckpoint: CHECKPOINT?): CHECKPOINT? = coroutineScope {
+  private suspend fun runDelivery(
+      initialCheckpoint: CHECKPOINT?,
+      fence: LeaseFence?,
+  ): CHECKPOINT? = coroutineScope {
     var checkpoint = initialCheckpoint
     val start =
         checkpoint?.let { SubscriptionStart.AfterCheckpoint(it) } ?: SubscriptionStart.FromBeginning
@@ -260,7 +272,7 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
         val batch = queued.getOrNull()
         if (batch != null) {
           fallBehind()
-          checkpoint = processBatch(batch, checkpoint)
+          checkpoint = processBatch(batch, checkpoint, fence)
           continue
         }
         // The status collector sees a change only when the value differs from the last it saw, so
@@ -288,7 +300,7 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
             } ?: break
         if (received.isNotEmpty()) {
           fallBehind()
-          checkpoint = processBatch(received, checkpoint)
+          checkpoint = processBatch(received, checkpoint, fence)
         }
       }
       checkpoint
@@ -332,7 +344,12 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
       while (currentCoroutineContext().isActive) {
         delay(interval)
         try {
-          lease.renew()
+          // A renewal that does not answer within the interval is taken for a lease that is lost.
+          // Waiting on it would leave this runner working, unrenewed, past the lease's end, while
+          // another runner took the subscription.
+          withTimeoutOrNull(interval) { lease.renew() }
+              ?: throw SubscriptionOwnershipLostException(
+                  "Subscription lease renewal did not answer within $interval")
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
@@ -361,6 +378,7 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
   private suspend fun processBatch(
       events: List<SubscriptionEvent<EVENT, CHECKPOINT>>,
       precedingCheckpoint: CHECKPOINT?,
+      fence: LeaseFence?,
   ): CHECKPOINT {
     currentCoroutineContext().ensureActive()
     val batch = SubscriptionBatch(events, precedingCheckpoint)
@@ -368,7 +386,7 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
     val nextCheckpoint = events.last().checkpoint
     when (val checkpointingPolicy = subscriber.checkpointing) {
       is CheckpointingPolicy.Auto ->
-          checkpointStore.save(checkpointingPolicy.subscriberId, nextCheckpoint)
+          checkpointStore.save(checkpointingPolicy.subscriberId, nextCheckpoint, fence)
       is CheckpointingPolicy.Manual<CHECKPOINT> -> Unit
     }
     handled = nextCheckpoint

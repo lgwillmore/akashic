@@ -242,7 +242,11 @@ subscriptions and checkpoints, or snapshots across the supported backends.
 - `SubscriptionRunner` owns multi-instance coordination for every automatic subscriber. Acquire its
   stable subscriber ID before opening the source, renew the lease while handling events, cancel the
   connection if renewal fails, and release on reconnect, stop, or close. Manual subscribers do not
-  acquire ownership because they have no stable framework-managed identity.
+  acquire ownership because they have no stable framework-managed identity. A renewal that does not
+  answer within its interval is a lease lost. Checkpoints are saved under the lease's `LeaseFence`:
+  a store that can check it (PostgreSQL, in the save's transaction) refuses a save once another
+  runner owns the subscription. Lease expiry is judged by the database's clock, never an
+  instance's.
 - Multi-instance applications must provide distributed `SubscriptionOwnership`; PostgreSQL uses
   renewable rows in `subscription_leases`. The single-instance implementation is only for
   applications that guarantee one runner per subscriber ID.

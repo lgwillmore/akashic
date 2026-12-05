@@ -59,6 +59,13 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
     }
     val aggregateId = preparedAppend.aggregateId
     var transactionBodyCompleted = false
+    // An exact retry found among committed rows stays found though the transaction that read them
+    // then fails to end cleanly: it wrote nothing, and what it read was already committed.
+    var recognised: AppendOutcome<EVENT>? = null
+    suspend fun R2dbcTransaction.recognise(actualVersion: Long?): AppendOutcome<EVENT> =
+        exactRetryOrConflict(preparedAppend, actualVersion).also {
+          if (it is ExactRetryAppend) recognised = it
+        }
     val outcome: AppendOutcome<EVENT> =
         try {
           suspendTransaction(database) {
@@ -67,7 +74,7 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
 
             when {
               preparedAppend.expectedVersion == null && currentVersion != null -> {
-                return@suspendTransaction exactRetryOrConflict(preparedAppend, currentVersion)
+                return@suspendTransaction recognise(currentVersion)
               }
 
               preparedAppend.expectedVersion != null && currentVersion == null -> {
@@ -76,7 +83,7 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
 
               preparedAppend.expectedVersion != null &&
                   currentVersion != preparedAppend.expectedVersion -> {
-                return@suspendTransaction exactRetryOrConflict(preparedAppend, currentVersion)
+                return@suspendTransaction recognise(currentVersion)
               }
             }
 
@@ -126,17 +133,25 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
                 AppendResult.Committed(
                     preparedAppend.versionBefore, preparedAppend.versionAfter, committed))
           }
+        } catch (e: CancellationException) {
+          throw e
         } catch (e: Exception) {
-          when (e.constraintName()) {
-            EVENT_VERSION_INDEX,
-            EVENT_ID_INDEX ->
-                suspendTransaction(database) {
-                  exactRetryOrConflict(preparedAppend, currentVersion(aggregateId))
-                }
-            else ->
-                ResolvedAppend(
-                    e.classifyAppendFailure(transactionBodyCompleted, preparedAppend) ?: throw e)
-          }
+          recognised
+              ?: when (e.constraintName()) {
+                EVENT_VERSION_INDEX,
+                EVENT_ID_INDEX ->
+                    try {
+                      suspendTransaction(database) { recognise(currentVersion(aggregateId)) }
+                    } catch (reading: CancellationException) {
+                      throw reading
+                    } catch (reading: Exception) {
+                      recognised ?: throw reading
+                    }
+                else ->
+                    ResolvedAppend(
+                        e.classifyAppendFailure(transactionBodyCompleted, preparedAppend)
+                            ?: throw e)
+              }
         }
     return outcome.resolve()
   }

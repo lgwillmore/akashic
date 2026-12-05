@@ -70,7 +70,9 @@ instead be woken by `LISTEN`/`NOTIFY`.
 
 When several instances of your application run the same automatic subscriber, only one may process at a time. Before
 connecting, the runner acquires a lease for the subscriber ID, renews it while it works, and stops delivery if
-renewal fails. Other instances wait and take over when the lease is released or expires.
+renewal fails or does not answer within its interval. Other instances wait and take over when the lease is released
+or expires. A lease may carry a fence (`SubscriptionLease.fence`), which the runner passes to every checkpoint save so
+that a store able to check it refuses a save from a runner that no longer owns the subscription.
 
 The PostgreSQL backend provides leases in a table (`SubscriptionOwnershipPostgres`). The in-memory backend uses
 `SingleInstanceSubscriptionOwnership`, which grants every request and is only correct with one instance. Manual
