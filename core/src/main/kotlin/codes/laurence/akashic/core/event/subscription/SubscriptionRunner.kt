@@ -223,10 +223,11 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
 
     val statusJob = launch {
       subscription.status.collect { status ->
+        // This collector only fails the session on a disconnect and wakes the loop below, which
+        // owns readiness. It never waits for readiness itself: a subscriber's callback still
+        // running holds it, and a collector waiting there would not see the source disconnect, so
+        // nothing would interrupt the callback.
         if (status == EventSubscriptionStatus.Disconnected) error("Event source disconnected")
-        // Not for Live: a caught-up callback still running holds readiness, and waiting for it
-        // here would keep this collector from seeing the source disconnect.
-        if (status != EventSubscriptionStatus.Live) fallBehindIfSourceLeftLive()
         signals.trySend(Unit)
       }
     }

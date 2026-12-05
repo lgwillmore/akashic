@@ -16,6 +16,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -475,6 +476,38 @@ class EventSubscriberLifecycleTest {
       f.opened.await()
       f.status.value = EventSubscriptionStatus.Live
       withTimeout(2.seconds) { caughtUp.await() }
+      f.status.value = EventSubscriptionStatus.Disconnected
+      withTimeout(2.seconds) { f.released.await() }
+      assertTrue(caughtUpEnded.isCompleted)
+      runner.close()
+    }
+  }
+
+  @Test
+  fun `disconnect interrupts a caught up callback though the source left live first`() {
+    runBlocking {
+      val f = Fixture()
+      val caughtUp = CompletableDeferred<Unit>()
+      val caughtUpEnded = CompletableDeferred<Unit>()
+      val subscriber =
+          object : Subscriber() {
+            override suspend fun onCaughtUp() {
+              caughtUp.complete(Unit)
+              try {
+                awaitCancellation()
+              } finally {
+                caughtUpEnded.complete(Unit)
+              }
+            }
+          }
+      val runner = f.runner(subscriber)
+      runner.start()
+      f.opened.await()
+      f.status.value = EventSubscriptionStatus.Live
+      withTimeout(2.seconds) { caughtUp.await() }
+      // Seen by whatever watches the status while the callback still runs, before the disconnect.
+      f.status.value = EventSubscriptionStatus.CatchingUp
+      delay(200.milliseconds)
       f.status.value = EventSubscriptionStatus.Disconnected
       withTimeout(2.seconds) { f.released.await() }
       assertTrue(caughtUpEnded.isCompleted)
