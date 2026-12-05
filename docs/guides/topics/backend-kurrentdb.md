@@ -61,7 +61,8 @@ A command is one `appendToStream` call to the aggregate's stream, with the prepa
 revision. There is no read before the write and no auxiliary stream or index. KurrentDB deduplicates on event ID, so
 resubmitting a prepared append is safe.
 
-If the call fails ambiguously, the backend resubmits the same append once. If the outcome is still unclear, `handle`
+A refused expected revision is a conflict at once. If the call fails any other way, the backend resubmits the same
+append once. If the outcome is still unclear, `handle`
 returns `OutcomeUnknown` with the prepared append; see [](command-results.md). A request the client itself cancels,
 as it does when it is shut down, is `OutcomeUnknown` too, and not a cancellation of the caller.
 

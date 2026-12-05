@@ -12,9 +12,12 @@ import codes.laurence.akashic.core.stubs.CounterTypeNames
 import io.kurrent.dbclient.AppendToStreamOptions
 import io.kurrent.dbclient.EventData
 import io.kurrent.dbclient.KurrentDBClient
+import io.kurrent.dbclient.StreamState
 import io.kurrent.dbclient.WriteResult
+import io.kurrent.dbclient.WrongExpectedVersionException
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import java.util.concurrent.CompletableFuture
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
@@ -47,4 +50,52 @@ internal class AggregateEventStoreKurrentFailureTest {
       assertThat(store.append(prepared)).isInstanceOf(AppendResult.Failure.OutcomeUnknown::class)
     }
   }
+
+  @Test
+  fun `a refused expected version is a conflict at once, and the append is not sent again`() {
+    runBlocking {
+      val refused =
+          mockk<WrongExpectedVersionException> {
+            every { actualState } returns StreamState.streamRevision(3)
+          }
+      val client =
+          mockk<KurrentDBClient> {
+            every {
+              appendToStream(any<String>(), any<AppendToStreamOptions>(), *anyVararg<EventData>())
+            } returns CompletableFuture.failedFuture(refused)
+          }
+      val store = AggregateEventStoreKurrent(CounterTypeNames, client, CounterEventSerializer)
+
+      assertThat(store.append(prepared())).isInstanceOf(AppendResult.Failure.Conflict::class)
+      verify(exactly = 1) {
+        client.appendToStream(any<String>(), any<AppendToStreamOptions>(), *anyVararg<EventData>())
+      }
+    }
+  }
+
+  @Test
+  fun `a failure that leaves the outcome open is sent once more, and the answer to that is the result`() {
+    runBlocking {
+      val client =
+          mockk<KurrentDBClient> {
+            every {
+              appendToStream(any<String>(), any<AppendToStreamOptions>(), *anyVararg<EventData>())
+            } returns
+                CompletableFuture.failedFuture(IllegalStateException("deadline exceeded")) andThen
+                CompletableFuture.completedFuture(mockk<WriteResult>())
+          }
+      val store = AggregateEventStoreKurrent(CounterTypeNames, client, CounterEventSerializer)
+
+      assertThat(store.append(prepared())).isInstanceOf(AppendResult.Committed::class)
+    }
+  }
+
+  private suspend fun prepared() =
+      EventAppendPreparer(CounterTypeNames, CounterEventSerializer)
+          .prepare(
+              "counter",
+              null,
+              commandId = CommandId(Uuid.random().toString()),
+              occurredAt = Clock.System.now(),
+              events = listOf(ProposedEvent(CounterEvent.Started("counter", 0))))
 }
