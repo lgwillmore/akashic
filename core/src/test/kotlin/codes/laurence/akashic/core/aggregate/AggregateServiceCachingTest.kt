@@ -271,4 +271,27 @@ class AggregateServiceCachingTest {
 
     coVerify(exactly = 2) { repository.loadAggregate(aggregateId) }
   }
+
+  @Test
+  fun `a command that throws evicts the aggregate, whose append may have committed`() =
+      runBlocking {
+        for (thrown in
+            listOf(
+                IllegalStateException("connection lost"), CancellationException("caller gone"))) {
+          val aggregateId = Uuid.random().toString()
+          val aggregate = mockk<Aggregate<CounterState, CounterCommand, CounterEvent>>()
+          every { aggregate.aggregateId } returns aggregateId
+          every { aggregate.committedState } returns
+              CommittedState(CounterState(aggregateId, "test", 0), 0)
+          coEvery { aggregate.handle(any()) } throws thrown
+          coEvery { repository.loadAggregate(aggregateId) } returns
+              AggregateLoadResult.Loaded(aggregate)
+
+          val failure = runCatching { testObj.handle(CounterCommand.Increment(aggregateId, 1)) }
+          assertThat(failure.exceptionOrNull()).isEqualTo(thrown)
+          testObj.getById(aggregateId)
+
+          coVerify(exactly = 2) { repository.loadAggregate(aggregateId) }
+        }
+      }
 }

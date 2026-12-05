@@ -2,8 +2,10 @@ package codes.laurence.akashic.core.aggregate
 
 import codes.laurence.akashic.core.concurrency.StripedMutex
 import codes.laurence.akashic.core.event.store.PreparedAppend
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * [AggregateService] that retains loaded aggregate instances in memory between commands.
@@ -97,7 +99,7 @@ class AggregateServiceCaching<
       aggregate: Aggregate<STATE, COMMAND, EVENT>,
       command: CommandEnvelope<COMMAND>,
   ): Outcome<AggregateChangeResult<STATE, EVENT>> =
-      when (val result = aggregate.handle(command)) {
+      when (val result = handleOrEvict(aggregate, command)) {
         is AggregateChangeResult.Success.NoChange ->
             Outcome.Unwritten(result, result.committedState.version)
         is AggregateChangeResult.Failure.Rejected ->
@@ -110,6 +112,22 @@ class AggregateServiceCaching<
         }
         is AggregateChangeResult.Success.Applied,
         is AggregateChangeResult.Failure.NotCommitted -> Outcome.Settled(result)
+      }
+
+  /**
+   * A command that throws says nothing of its append: the caller may have been cancelled, or the
+   * store may have failed, after the events were committed. The cached aggregate would then stand a
+   * version behind its stream and answer from that, so it goes, and the next use loads it afresh.
+   */
+  private suspend fun handleOrEvict(
+      aggregate: Aggregate<STATE, COMMAND, EVENT>,
+      command: CommandEnvelope<COMMAND>,
+  ): AggregateChangeResult<STATE, EVENT> =
+      try {
+        aggregate.handle(command)
+      } catch (e: Throwable) {
+        withContext(NonCancellable) { evict(aggregate.aggregateId) }
+        throw e
       }
 
   private suspend fun create(
