@@ -13,14 +13,14 @@ import org.jetbrains.exposed.v1.r2dbc.R2dbcDatabase
 
 class BackendProviderPostgres(
     database: R2dbcDatabase,
-    subscriptionConfig: PostgresSubscriptionConfig = PostgresSubscriptionConfig(),
+    subscriptionConfig: PostgresPollingConfig = PostgresPollingConfig(),
     eventTableConfig: EventTableConfig = EventTableConfig(),
     snapshotTableConfig: SnapshotTableConfig = SnapshotTableConfig(),
     checkpointTableConfig: CheckpointTableConfig = CheckpointTableConfig(),
     checkpointSerializer: CheckpointSerializer<CheckpointLong> = CheckpointLongSerializer(),
     eventStoreProvider: EventStoreProvider = EventStoreProviderPostgres(database, eventTableConfig),
     subscriptionProvider: EventSubscriptionProvider<CheckpointLong> =
-        EventSubscriptionProviderPostgres(database, subscriptionConfig, eventTableConfig),
+        EventSubscriptionProviderPostgresPolling(database, subscriptionConfig, eventTableConfig),
     snapshotStoreProvider: SnapshotStoreProvider =
         SnapshotStoreProviderPostgres(database, snapshotTableConfig),
     checkpointStoreProvider: CheckpointStoreProvider<CheckpointLong> =

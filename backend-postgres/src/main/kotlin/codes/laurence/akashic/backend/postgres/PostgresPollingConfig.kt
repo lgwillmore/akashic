@@ -5,8 +5,8 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
-/** Polling, retry, and stream options for PostgreSQL event subscriptions. */
-data class PostgresSubscriptionConfig(
+/** Polling, retry, and stream options for PostgreSQL subscriptions that poll the events table. */
+data class PostgresPollingConfig(
     val pollInterval: Duration = 20.milliseconds,
     val errorRetryInterval: Duration = 5.seconds,
     val options: SubscriptionOptions = SubscriptionOptions(),

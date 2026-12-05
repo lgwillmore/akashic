@@ -40,8 +40,9 @@ as they do in memory:
 ```
 {src="src/main/kotlin/codes/laurence/akashic/examples/bank/Wiring.kt" include-symbol="postgresApplication"}
 
-Connect through `r2dbc-pool` (the `r2dbc:pool:postgresql://` URL prefix), since every append, poll and lease renewal
-takes a connection from the pool for one short transaction:
+Connect through `r2dbc-pool` (the `r2dbc:pool:postgresql://` URL prefix), since every append, read and lease renewal
+takes a connection from the pool for one short transaction. Keep the connection factory as well as the database: the
+notify listener below needs it.
 
 ```kotlin
 ```
@@ -53,13 +54,20 @@ An append is one transaction that checks the stream's current version and insert
 aggregate type, aggregate ID and version enforces optimistic concurrency, and a unique index on event ID makes an
 exact resubmission detectable. There is no separate receipt table.
 
-Appends take a transaction-scoped advisory lock per events table. Row IDs therefore commit in order, and a polling
+Appends take a transaction-scoped advisory lock per events table. Row IDs therefore commit in order, and a
 subscriber can never pass an ID that is still uncommitted. The cost is that appends to one events table are
-serialized.
+serialized. Each append also sends `NOTIFY` on the table's channel (`event_sourcing_events` by default, set by
+`EventTableConfig.notifyChannel`) with the aggregate type as payload, delivered when the transaction commits.
 
 ## Subscriptions
 
-Subscriptions poll the events table. The checkpoint is the event row ID (`CheckpointLong`).
+A subscription reads the events table in row-ID order; the checkpoint is the row ID (`CheckpointLong`). Two
+implementations decide when to read again once everything committed has been delivered.
+
+### Polling
+
+The default. Each subscription sleeps `pollInterval` between empty reads. Nothing to wire beyond the database, at the
+cost of one small query per subscription per interval.
 
 ```kotlin
 ```
@@ -68,9 +76,36 @@ Subscriptions poll the events table. The checkpoint is the event row ID (`Checkp
 | Setting | Default | Meaning |
 |---------|---------|---------|
 | `pollInterval` | 20 ms | Delay between polls when no events are waiting |
-| `errorRetryInterval` | 5 s | Delay after a failed poll |
+| `errorRetryInterval` | 5 s | Delay after a failed read |
 | `options.maxBatchSize` | 200 | Largest batch handed to a subscriber |
 | `options.channelCapacity` | 1 | Batches buffered ahead of the subscriber |
+
+### Notify
+
+A `PostgresNotifyListener` holds one `LISTEN` connection per process and counts the notifications appends send.
+Aggregate subscriptions wake only for their own aggregate type, global subscriptions for any append, so an idle
+system runs no queries and a committed event reaches its subscribers within a round trip. Pass
+`EventSubscriptionProviderPostgresNotify` to `BackendProviderPostgres` as its subscription provider:
+
+```kotlin
+```
+{src="src/main/kotlin/codes/laurence/akashic/examples/bank/Wiring.kt" include-symbol="PostgresNotifyBackend"}
+
+The listener opens its connection on first use and takes it from the connection factory you pass, so size a pool for
+one more connection or give it an unpooled factory. If the connection drops, it reconnects after `reconnectDelay`
+(5 seconds) and wakes every subscription, which re-reads from its last position. Until then subscriptions fall back
+to reading every `fallbackPollInterval`, which bounds the delay of a lost notification. Close the listener after the
+runners and sources that depend on it.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `fallbackPollInterval` | 1 s | Longest wait between reads should a notification be lost |
+| `errorRetryInterval` | 5 s | Delay after a failed read |
+| `options.maxBatchSize` | 200 | Largest batch handed to a subscriber |
+| `options.channelCapacity` | 1 | Batches buffered ahead of the subscriber |
+
+Setting `EventTableConfig.notifyChannel` to null stops appends notifying. Polling subscriptions are unaffected; a
+`PostgresNotifyListener` refuses such a configuration.
 
 ## Leases
 

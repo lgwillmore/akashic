@@ -8,8 +8,12 @@ import assertk.assertions.isInstanceOf
 import assertk.assertions.isLessThan
 import assertk.assertions.isTrue
 import codes.laurence.akashic.backend.postgres.AggregateEventStorePostgres
-import codes.laurence.akashic.backend.postgres.AggregateEventSubscriptionSourcePostgres
-import codes.laurence.akashic.backend.postgres.PostgresSubscriptionConfig
+import codes.laurence.akashic.backend.postgres.AggregateEventSubscriptionSourcePostgresNotify
+import codes.laurence.akashic.backend.postgres.AggregateEventSubscriptionSourcePostgresPolling
+import codes.laurence.akashic.backend.postgres.PostgresNotifyConfig
+import codes.laurence.akashic.backend.postgres.PostgresNotifyListener
+import codes.laurence.akashic.backend.postgres.PostgresPollingConfig
+import codes.laurence.akashic.backend.postgres.connectionFactory
 import codes.laurence.akashic.backend.postgres.databasePostgres
 import codes.laurence.akashic.core.aggregate.CommandId
 import codes.laurence.akashic.core.aggregate.CorrelationId
@@ -51,16 +55,33 @@ class AggregateEventSubscriptionSourceTest {
     val postgresTypes = CounterTypeNames.copy(aggregate = postgresType)
     val inMemoryStorage = InMemoryEventStorage()
     val inMemoryTypes = CounterTypeNames.copy(aggregate = "subscription-${Uuid.random()}")
+    val notifyTypes = CounterTypeNames.copy(aggregate = "subscription-${Uuid.random()}")
+    val listener = PostgresNotifyListener(database.connectionFactory())
+    val notifySource =
+        AggregateEventSubscriptionSourcePostgresNotify(
+            notifyTypes,
+            database,
+            CounterEventSerializer,
+            listener,
+            PostgresNotifyConfig(
+                fallbackPollInterval = pollInterval, options = subscriptionOptions))
     return listOf(
         Harness(
-            "Postgres",
+            "PostgresPolling",
             AggregateEventStorePostgres(postgresTypes, database, CounterEventSerializer),
-            AggregateEventSubscriptionSourcePostgres(
+            AggregateEventSubscriptionSourcePostgresPolling(
                 postgresTypes,
                 database,
                 CounterEventSerializer,
-                PostgresSubscriptionConfig(
-                    pollInterval = pollInterval, options = subscriptionOptions))),
+                PostgresPollingConfig(pollInterval = pollInterval, options = subscriptionOptions))),
+        Harness(
+            "PostgresNotify",
+            AggregateEventStorePostgres(notifyTypes, database, CounterEventSerializer),
+            notifySource,
+            close = {
+              notifySource.close()
+              listener.close()
+            }),
         Harness(
             "InMemory",
             AggregateEventStoreInMemory(inMemoryTypes, CounterEventSerializer, inMemoryStorage),
@@ -100,7 +121,7 @@ class AggregateEventSubscriptionSourceTest {
           assertThat(committed.causedBy, harness.name).isEqualTo(causedBy)
           subscription.batches.cancel()
         } finally {
-          harness.source.close()
+          harness.close()
         }
       }
     }
@@ -145,7 +166,7 @@ class AggregateEventSubscriptionSourceTest {
                   harness.name)
               .containsExactly(*events.toTypedArray())
         } finally {
-          harness.source.close()
+          harness.close()
         }
       }
     }
@@ -176,7 +197,7 @@ class AggregateEventSubscriptionSourceTest {
             subscription.batches.cancel()
           }
         } finally {
-          harness.source.close()
+          harness.close()
         }
       }
     }
@@ -203,7 +224,7 @@ class AggregateEventSubscriptionSourceTest {
             subscription.batches.cancel()
           }
         } finally {
-          harness.source.close()
+          harness.close()
         }
       }
     }
@@ -240,7 +261,7 @@ class AggregateEventSubscriptionSourceTest {
           assertThat(received, harness.name).containsExactly(*events.toTypedArray())
           subscription.batches.cancel()
         } finally {
-          harness.source.close()
+          harness.close()
         }
       }
     }
@@ -277,7 +298,7 @@ class AggregateEventSubscriptionSourceTest {
               assertThat(received, harness.name).containsExactly(*events.toTypedArray())
               subscription.batches.cancel()
             } finally {
-              harness.source.close()
+              harness.close()
             }
           }
         }
@@ -289,7 +310,7 @@ class AggregateEventSubscriptionSourceTest {
       runBlocking {
         val subscription = harness.source.subscribeToEvents(SubscriptionStart.Live)
 
-        harness.source.close()
+        harness.close()
 
         assertThat(harness.source.isClosed, harness.name).isTrue()
         assertThat(subscription.status.value, harness.name)
@@ -325,7 +346,7 @@ class AggregateEventSubscriptionSourceTest {
               .isFalse()
           active.batches.cancel()
         } finally {
-          harness.source.close()
+          harness.close()
         }
       }
     }
@@ -335,5 +356,6 @@ class AggregateEventSubscriptionSourceTest {
       val name: String,
       val store: AggregateEventStore<CounterEvent>,
       val source: AggregateEventSubscriptionSource<CounterEvent, CheckpointLong>,
+      val close: suspend () -> Unit = { source.close() },
   )
 }

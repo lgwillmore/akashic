@@ -61,7 +61,9 @@ exactly once:
 memory at every start.
 
 A checkpoint is a position in the subscription, not a stream version. Its type depends on the backend:
-`CheckpointLong` for memory and PostgreSQL, `CheckpointKurrent` for KurrentDB.
+`CheckpointLong` for memory and PostgreSQL, `CheckpointKurrent` for KurrentDB. How quickly a committed event reaches a
+subscriber is the backend's business too: the [PostgreSQL backend](backend-postgresql.md) polls by default and can
+instead be woken by `LISTEN`/`NOTIFY`.
 
 ## One instance per subscriber
 

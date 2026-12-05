@@ -13,6 +13,9 @@ dependencies {
   // SubjectKeyStorePostgres implements the akashic-crypto key store SPI.
   api(project(":akashic-crypto"))
   api(libs.exposedR2dbc)
+  // PostgresNotifyListener takes an r2dbc ConnectionFactory.
+  api(libs.r2dbcSpi)
+  implementation(libs.kotlinxCoroutinesReactive)
   implementation(libs.exposedCore)
   implementation(libs.exposedKotlinDatetime)
   implementation(libs.liquibase)

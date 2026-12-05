@@ -21,13 +21,14 @@ framework boundary live in [`AGENTS.md`](../AGENTS.md).
    snapshot compatibility checked at startup.
 4. Decide the stable representation of domain rejection (currently a reason string) and event metadata extension.
 5. **PostgreSQL backend: Exposed or raw R2DBC.** Done: the module is `akashic-backend-postgres`, since it depends on
-   PostgreSQL advisory locks, SQL states and constraint names, and will use `LISTEN`/`NOTIFY` for subscriptions. Exposed
-   remains its query DSL, not a portability layer, and costs only kotlin-reflect, kotlinx-datetime and
-   kotlinx-coroutines-reactive (reactor-netty comes from `r2dbc-postgresql` either way). Decide whether to keep it when
-   `LISTEN`/`NOTIFY` lands, since that needs a raw `PostgresqlConnection` regardless. Lift the polling subscription loop,
-   duplicated between the in-memory and PostgreSQL sources, into core as a helper that takes a page read, so another
-   relational backend writes only the read. Liquibase still migrates over JDBC, so the module carries both drivers until
-   migrations move to their own artifact.
+   PostgreSQL advisory locks, SQL states and constraint names; and subscriptions come as Polling or Notify
+   (`LISTEN`/`NOTIFY` through one `PostgresNotifyListener` connection per process, with a fallback poll). Exposed
+   remains the query DSL, not a portability layer, and costs only kotlin-reflect, kotlinx-datetime and
+   kotlinx-coroutines-reactive (reactor-netty comes from `r2dbc-postgresql` either way); the listener already talks to
+   the raw `PostgresqlConnection`. Left: decide whether the stores go raw too; lift the page-read loop, now shared by
+   the PostgreSQL sources but still duplicated in the in-memory ones, into core so another relational backend writes
+   only the read; Liquibase still migrates over JDBC, so the module carries both drivers until migrations move to their
+   own artifact.
 6. **Module split, remainder.** Done: `akashic-core`, `akashic-backend-postgres` and `akashic-backend-kurrent` are separate
    artifacts, so core no longer exposes `kurrentdb-client` or Exposed, and the Koin dependency is gone. Left: a
    published `testkit`, and whether the in-memory backend leaves core for its own artifact (it adds no dependencies

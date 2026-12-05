@@ -3,6 +3,7 @@ package codes.laurence.akashic.backend.postgres
 import io.r2dbc.pool.ConnectionPool
 import io.r2dbc.pool.PoolingConnectionFactoryProvider
 import io.r2dbc.spi.ConnectionFactories
+import io.r2dbc.spi.ConnectionFactory
 import io.r2dbc.spi.ConnectionFactoryOptions
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
@@ -49,6 +50,12 @@ fun r2dbcPostgres(): R2dbcDatabase {
   pools[database] = pool
   return database
 }
+
+/**
+ * The pool behind a database from [r2dbcPostgres] or [databasePostgres], for a `LISTEN` connection.
+ */
+fun R2dbcDatabase.connectionFactory(): ConnectionFactory =
+    pools[this] ?: error("Database was not created by r2dbcPostgres()")
 
 /** Closes the connection pool behind a database from [r2dbcPostgres] or [databasePostgres]. */
 fun R2dbcDatabase.closePool() {

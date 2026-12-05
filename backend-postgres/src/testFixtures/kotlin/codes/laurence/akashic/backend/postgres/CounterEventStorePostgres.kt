@@ -11,7 +11,8 @@ typealias CounterEventStorePostgres = AggregateEventStorePostgres<CounterEvent, 
 
 fun counterEventStorePostgres(
     database: R2dbcDatabase,
-    typeName: String = randString()
+    typeName: String = randString(),
+    tableConfig: EventTableConfig = EventTableConfig(),
 ): CounterEventStorePostgres {
   return AggregateEventStorePostgres(
       aggregateTypes =
@@ -19,5 +20,6 @@ fun counterEventStorePostgres(
               aggregate = typeName,
           ),
       database = database,
-      codec = CounterEventSerializer)
+      codec = CounterEventSerializer,
+      tableConfig = tableConfig)
 }

@@ -28,7 +28,7 @@ subscriptions and checkpoints, or snapshots across the supported backends.
 | --- | --- | --- | --- |
 | `core` | `akashic-core` | `codes.laurence.akashic.core.*` | Aggregates, store and subscription contracts, snapshots, checkpoints, codecs, provider SPI and builders, and the in-memory backend (`core.backends.inmemory`). Depends only on kotlinx-coroutines, kotlinx-serialization and kotlin-logging. |
 | `crypto` | `akashic-crypto` | `codes.laurence.akashic.crypto` | Cryptographic shredding of personal data: `Shredable`, `SealedP`, `SubjectVault`, the `SubjectKeyStore` and `KeyWrapper` SPIs, the in-memory key store and the AES-GCM wrapper. Depends only on core and kotlinx-serialization-protobuf. |
-| `backend-postgres` | `akashic-backend-postgres` | `codes.laurence.akashic.backend.postgres` | PostgreSQL over Exposed R2DBC: events, snapshots, checkpoints, subscription leases, subject keys, and the Liquibase change sets. |
+| `backend-postgres` | `akashic-backend-postgres` | `codes.laurence.akashic.backend.postgres` | PostgreSQL over Exposed R2DBC: events, polling and `LISTEN`/`NOTIFY` subscriptions, snapshots, checkpoints, subscription leases, subject keys, and the Liquibase change sets. |
 | `backend-kurrent` | `akashic-backend-kurrent` | `codes.laurence.akashic.backend.kurrent` | KurrentDB event streams and subscriptions. |
 | `integration-tests` | not published | `codes.laurence.akashic.integration` | Scenarios run against every backend: the shared event-store contract, subscription sources, the caching service over a shared store, and end-to-end builders. |
 
@@ -138,10 +138,18 @@ subscriptions and checkpoints, or snapshots across the supported backends.
 - Keep stream version and global subscription checkpoint distinct. Stream version orders one
   aggregate; the database event row ID is the current global checkpoint.
 - Appends to one events table take a transaction-scoped advisory lock, so row IDs commit in order
-  and a polling subscriber never passes an ID still in flight. This serializes appends per table;
-  transaction-ID visibility is the path if append throughput ever needs more.
-- Subscriptions poll fast (in-memory 5ms, Postgres 20ms) and read-your-writes waits check every
-  10ms. Keep polling simple; no in-process wake-up signalling.
+  and a subscriber never passes an ID still in flight. This serializes appends per table;
+  transaction-ID visibility is the path if append throughput ever needs more. Each append also
+  `pg_notify`s the table's channel (`EventTableConfig.notifyChannel`, null to disable) with the
+  aggregate type as payload.
+- PostgreSQL subscriptions share one read loop (`PostgresSubscriptionLoop`) with two idle
+  strategies: Polling sleeps `pollInterval` (the default, 20ms); Notify waits on a counter kept by
+  `PostgresNotifyListener`, one `LISTEN` connection per process, with a `fallbackPollInterval`
+  (1s) that bounds a lost notification. The listener bumps every counter on (re)connect so
+  subscriptions re-read what they may have missed. Aggregate sources wake only on their aggregate
+  type's payload.
+- In-memory subscriptions poll fast (5ms) and read-your-writes waits check every 10ms. Keep polling
+  simple; wake-up signalling comes from the database (`NOTIFY`), never from in-process hooks.
 - `occurredAt` is event occurrence time. `preparedAt` is framework time frozen during preparation;
   both are canonical persisted metadata, not backend observation timestamps.
 - Do not add cross-aggregate transactions by default. Prefer events and process managers; reconsider

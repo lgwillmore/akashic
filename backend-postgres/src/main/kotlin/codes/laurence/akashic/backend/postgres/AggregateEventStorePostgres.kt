@@ -39,8 +39,9 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
 
   private val logger = KotlinLogging.logger("EventStorePostgres.${aggregateTypes.aggregate}")
   private val eventsTable = Events(tableConfig)
+  private val notifyChannel = tableConfig.notifyChannel
 
-  // Appends to one table commit in id order, so a polling subscriber never passes an id in flight.
+  // Appends to one table commit in id order, so a subscriber never passes an id still in flight.
   private val appendLockKey = tableConfig.tableName.hashCode().toLong()
 
   override suspend fun append(preparedAppend: PreparedAppend<EVENT>): AppendResult<EVENT> {
@@ -102,6 +103,14 @@ class AggregateEventStorePostgres<EVENT : Any, EVENT_PERSISTED : Any>(
                 it[eventsTable.occurredAt] = event.occurredAt
                 it[eventsTable.preparedAt] = event.preparedAt
               }
+            }
+
+            notifyChannel?.let {
+              // Delivered after commit, so a listener reads only committed rows.
+              exec(
+                  "SELECT pg_notify(?, ?)",
+                  listOf(
+                      VarCharColumnType() to it, VarCharColumnType() to aggregateTypes.aggregate))
             }
 
             transactionBodyCompleted = true
@@ -240,7 +249,21 @@ data class EventTableConfig(
     val causedByEventIdColumnName: String = "caused_by_event_id",
     val occurredAtColumnName: String = "occurred_at",
     val preparedAtColumnName: String = "prepared_at",
-)
+    /**
+     * The `NOTIFY` channel appends signal, with the aggregate type as payload, so
+     * [PostgresNotifyListener] can wake subscriptions. Null sends nothing; polling subscriptions do
+     * not need it.
+     */
+    val notifyChannel: String? = "event_sourcing_events",
+) {
+  init {
+    notifyChannel?.let {
+      require(it.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,62}"))) {
+        "notifyChannel must be a plain identifier of at most 63 characters: $it"
+      }
+    }
+  }
+}
 
 class Events(config: EventTableConfig) :
     LongIdTable(name = config.tableName, columnName = config.idColumnName) {

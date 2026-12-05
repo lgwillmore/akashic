@@ -99,8 +99,8 @@ internal class BackendProviderPostgresTest : PostgresTestCase() {
   }
 
   @Test
-  fun `provides functional subscription sources through EventSubscriptionProviderPostgres`() {
-    val subscriptionProvider = EventSubscriptionProviderPostgres(database)
+  fun `provides functional subscription sources through EventSubscriptionProviderPostgresPolling`() {
+    val subscriptionProvider = EventSubscriptionProviderPostgresPolling(database)
 
     val aggregateSub = subscriptionProvider.aggregateSubscriptionSource(CounterDefinition)
     assertThat(aggregateSub).isNotNull()

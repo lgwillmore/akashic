@@ -9,34 +9,33 @@ import codes.laurence.akashic.core.event.subscription.AggregateEventSubscription
 import codes.laurence.akashic.core.event.subscription.GlobalEventSubscriptionSource
 import org.jetbrains.exposed.v1.r2dbc.R2dbcDatabase
 
-class EventSubscriptionProviderPostgres(
+/** Subscription sources that poll the events table. The default for [BackendProviderPostgres]. */
+class EventSubscriptionProviderPostgresPolling(
     private val database: R2dbcDatabase,
-    private val subscriptionConfig: PostgresSubscriptionConfig = PostgresSubscriptionConfig(),
+    private val subscriptionConfig: PostgresPollingConfig = PostgresPollingConfig(),
     private val tableConfig: EventTableConfig = EventTableConfig(),
 ) : EventSubscriptionProvider<CheckpointLong> {
 
   override fun <EVENT : Any, EVENT_PERSISTED : Any> aggregateSubscriptionSource(
       definition: AggregateDefinition<*, *, EVENT, EVENT_PERSISTED>,
-  ): AggregateEventSubscriptionSource<EVENT, CheckpointLong> {
-    return AggregateEventSubscriptionSourcePostgres(
-        aggregateTypes = definition.eventTypes,
-        database = database,
-        codec = definition.eventCodec,
-        subscriptionConfig = subscriptionConfig,
-        tableConfig = tableConfig,
-    )
-  }
+  ): AggregateEventSubscriptionSource<EVENT, CheckpointLong> =
+      AggregateEventSubscriptionSourcePostgresPolling(
+          aggregateTypes = definition.eventTypes,
+          database = database,
+          codec = definition.eventCodec,
+          subscriptionConfig = subscriptionConfig,
+          tableConfig = tableConfig,
+      )
 
   override fun <EVENT : Any, EVENT_PERSISTED : Any> globalSubscriptionSource(
       globalTypes: EventTypeNames.Global<EVENT>,
       codec: Codec<EVENT, EVENT_PERSISTED>,
-  ): GlobalEventSubscriptionSource<EVENT, CheckpointLong> {
-    return GlobalEventSubscriptionSourcePostgres(
-        database = database,
-        codec = codec,
-        globalTypes = globalTypes,
-        subscriptionConfig = subscriptionConfig,
-        tableConfig = tableConfig,
-    )
-  }
+  ): GlobalEventSubscriptionSource<EVENT, CheckpointLong> =
+      GlobalEventSubscriptionSourcePostgresPolling(
+          database = database,
+          codec = codec,
+          globalTypes = globalTypes,
+          subscriptionConfig = subscriptionConfig,
+          tableConfig = tableConfig,
+      )
 }
