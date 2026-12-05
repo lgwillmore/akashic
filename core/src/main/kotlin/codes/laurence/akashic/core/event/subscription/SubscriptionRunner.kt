@@ -209,15 +209,31 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
       }
     }
 
+    // The source's status is a state, and a collector of it sees the latest value, not every one.
+    // Readiness therefore follows what the status is when it is looked at, never a value collected
+    // earlier: a collector held up after reading one would otherwise act on a status long gone.
+    suspend fun fallBehindIfSourceLeftLive() {
+      readiness.withLock {
+        if (caughtUp && subscription.status.value != EventSubscriptionStatus.Live) {
+          caughtUp = false
+          subscriber.onFellBehind()
+        }
+      }
+    }
+
     val statusJob = launch {
       subscription.status.collect { status ->
+        // This collector only fails the session on a disconnect and wakes the loop below, which
+        // owns readiness. It never waits for readiness itself: a subscriber's callback still
+        // running holds it, and a collector waiting there would not see the source disconnect, so
+        // nothing would interrupt the callback.
         if (status == EventSubscriptionStatus.Disconnected) error("Event source disconnected")
-        if (status != EventSubscriptionStatus.Live) fallBehind()
         signals.trySend(Unit)
       }
     }
     try {
       while (true) {
+        fallBehindIfSourceLeftLive()
         val queued =
             readiness.withLock {
               val sourceLive = subscription.status.value == EventSubscriptionStatus.Live
@@ -236,14 +252,16 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
           checkpoint = processBatch(batch, checkpoint)
           continue
         }
-        // The status collector can miss a source that left Live and came back, so a runner still
-        // behind watches for Live itself: first reads the current value and cannot miss it.
-        val liveAgain =
-            if (readiness.withLock { caughtUp }) null
-            else
-                async(start = CoroutineStart.UNDISPATCHED) {
-                  subscription.status.first { it == EventSubscriptionStatus.Live }
-                }
+        // The status collector sees a change only when the value differs from the last it saw, so
+        // it misses a source that left a status and came back to it: Live while the runner was
+        // behind, or not Live while it was caught up. The runner therefore watches for the status
+        // that would change its readiness itself: first reads the current value and cannot miss
+        // it.
+        val wasCaughtUp = readiness.withLock { caughtUp }
+        val statusTurned =
+            async(start = CoroutineStart.UNDISPATCHED) {
+              subscription.status.first { (it == EventSubscriptionStatus.Live) != wasCaughtUp }
+            }
         val received =
             try {
               select<List<SubscriptionEvent<EVENT, CHECKPOINT>>?> {
@@ -252,10 +270,10 @@ class SubscriptionRunner<EVENT, CHECKPOINT : Checkpoint>(
                   it.getOrNull()
                 }
                 signals.onReceive { emptyList() }
-                liveAgain?.onAwait?.invoke { emptyList() }
+                statusTurned.onAwait { emptyList() }
               }
             } finally {
-              liveAgain?.cancel()
+              statusTurned.cancel()
             } ?: break
         if (received.isNotEmpty()) {
           fallBehind()
